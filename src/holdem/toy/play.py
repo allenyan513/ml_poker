@@ -11,6 +11,8 @@
     uv run toy leduc ...                # 同样的命令换成 Leduc 扑克（决策点多，默认只列第一轮，--all 列全部）
     uv run toy leduc --train --algo mccfr   # 换成抽样的 CFR 来训练
     uv run toy leduc --deck 13 --race 20    # 13 种点数的大树上，两种算法各跑 20 秒比一比
+    uv run toy pushfold --train             # 翻前全下或弃牌（每人 10 个大盲），学出 13×13 的起手牌表
+    uv run toy pushfold --show --stack 20   # 换成 20 个大盲再看（要先 --train --stack 20）
 """
 
 from __future__ import annotations
@@ -30,8 +32,9 @@ from .exploit import best_response, exploitability
 from .kuhn import Kuhn
 from .leduc import DECKS, Leduc
 from .mccfr import MCCFR
+from .pushfold import PUBLIC_RANGE, PUBLIC_SHARE, PushFold, grid, parse_range, share
 
-GAMES = {"kuhn": Kuhn, "leduc": Leduc}
+GAMES = {"kuhn": Kuhn, "leduc": Leduc, "pushfold": PushFold}
 ALGOS = {"cfr": "CFR", "mccfr": "抽样 CFR"}
 RULES = {
     "kuhn": "规则：3 张牌 J < Q < K，每人发 1 张。各放 1 个底注，只有一轮下注，每次只能下 1 个。\n"
@@ -39,6 +42,8 @@ RULES = {
     "leduc": "规则：6 张牌，J、Q、K 各两张，每人发 1 张，各放 1 个底注。\n"
              "      第一轮每次下 2，然后翻 1 张公共牌，第二轮每次下 4；每轮最多下注一次、加注一次。\n"
              "      摊牌：和公共牌成对的赢；都没成对比大小；底牌相同平分。",
+    "pushfold": "规则：单挑德州，只打翻前。小盲（先手）放 0.5，大盲放 1。小盲只能全下或弃牌；\n"
+                "      小盲全下后，大盲只能跟注或弃牌。跟注后摊牌，输赢按两手牌的胜率折算成平均值。",
 }
 
 
@@ -67,6 +72,51 @@ def _pad(text: str, width: int) -> str:
     return text + " " * max(0, width - _width(text))
 
 
+def _grid(say, cells, names: bool = False) -> None:
+    """打印 13×13 的起手牌表。cells 是 0~1 的频率；names=True 时改为打印每格是哪类牌。"""
+    ranks = "AKQJT98765432"
+    say("      " + "".join(f"{r:<4}" for r in ranks).rstrip())
+    for r, row in enumerate(cells):
+        line = []
+        for c, v in enumerate(row):
+            if names:
+                a, b = ranks[r], ranks[c]
+                line.append(f"{a + b if r == c else a + b + 's' if r < c else b + a + 'o':<4}")
+            else:
+                line.append(f"{'·' if v < 0.005 else round(v * 100):<4}")
+        say(f"    {ranks[r]} " + "".join(line).rstrip())
+
+
+def _pushfold_show(game, learned, say) -> None:
+    """全下或弃牌：两张 13×13 的表，再和公开的答案对照。"""
+    say()
+    say("每格是这类牌做这个动作的频率（%），· 是从不。对角线是对子，右上是同花，左下是不同花。")
+    for suffix, action, who in (("", "p", "小盲全下"), ("p", "c", "大盲跟注（面对全下）")):
+        say()
+        say(f"  {who}：占所有起手牌的 {share(learned, suffix, action):.1%}")
+        _grid(say, grid(learned, suffix, action))
+    stack = int(game.stack) if game.stack == int(game.stack) else None
+    if stack in PUBLIC_SHARE:
+        push, call = PUBLIC_SHARE[stack]
+        say()
+        say(f"公开的答案（{stack} 个大盲）：小盲全下 {push}%，大盲跟注 {call}%。不同程序之间会有 0.5% 左右的出入。")
+    if stack in PUBLIC_RANGE:
+        for (suffix, action, who), text in zip((("", "p", "小盲全下"), ("p", "c", "大盲跟注")), PUBLIC_RANGE[stack]):
+            ref = parse_range(text)
+            mine = {key.split(":")[0]: probs[action] for key, probs in learned.items() if key.split(":")[1] == suffix}
+            wrong = sorted((n for n, v in mine.items() if (v > 0.5) != (n in ref)), key=lambda n: game.sort_key(n + ":"))
+            detail = "、".join(f"{n}（学到 {mine[n]:.0%}，答案{'做' if n in ref else '不做'}）" for n in wrong)
+            say(f"  {who}：169 类里 {169 - len(wrong)} 类和答案一致" + (f"；不一致的：{detail}" if wrong else "。"))
+        push, call = (parse_range(text) for text in PUBLIC_RANGE[stack])
+        public = {}
+        for key in learned:
+            name, suffix = key.split(":")
+            yes = 1.0 if name in (call if suffix else push) else 0.0
+            public[key] = {"f": 1 - yes, "c" if suffix else "p": yes}
+        say(f"  把公开答案原样放进同一把量尺：可剥削度 {exploitability(game, public):.4f}（学到的是 {exploitability(game, learned):.4f}）。")
+        say("  两边都几乎没法被针对。对不上的都是边界上的牌：全下和弃牌差不多一样好，怎么选都行。")
+
+
 def list_infosets(game, say, everything: bool = False) -> None:
     sets = infosets(game)
     order = getattr(game, "sort_key", lambda key: key)
@@ -74,6 +124,12 @@ def list_infosets(game, say, everything: bool = False) -> None:
     say(f"{game.title}一共有 {len(sets)} 个决策点（先手 {by_player[0]} 个，后手 {by_player[1]} 个）。")
     say("决策点 = 轮到某人时他看得到的全部信息：自己的牌 + 之前公开的动作。")
     say()
+    if game.name == "pushfold" and not everything:
+        say("169 类起手牌各有两个决策点：当小盲时（编号如 AKs:）全下还是弃牌；当大盲面对全下时（AKs:p）跟注还是弃牌。")
+        say("起手牌排成 13×13：对角线是对子，右上是同花（s），左下是不同花（o）。加 --all 逐个列出。")
+        say()
+        _grid(say, [[1.0] * 13 for _ in range(13)], names=True)
+        return
     keys, hidden = _pick(sorted(sets, key=lambda k: (sets[k][0], order(k))), everything)
     wide = max(36, max(_width(game.describe(k)) for k in keys) + 2)
     say(f"  {_pad('编号', 10)}{_pad('谁、拿什么牌、之前发生了什么', wide)}能做的动作")
@@ -107,6 +163,10 @@ def measure(game, detail: str | None, say, everything: bool = False) -> None:
     for seat in (0, 1):
         won, plan = best_response(game, strategy, seat)
         say(f"  对手坐{'先手' if seat == 0 else '后手'}，平均每手赢 {won:+.3f}")
+        if game.name == "pushfold" and not everything:
+            say(f"    他{'当小盲时全下' if seat == 0 else '当大盲时跟注'}的牌（100 = 做，· = 不做）：")
+            _grid(say, grid(plan, "" if seat == 0 else "p", "p" if seat == 0 else "c"))
+            continue
         seen = reach(game, {**strategy, **plan})  # 他这样打时，每个决策点会不会出现
         keys, hidden = _pick(sorted(plan, key=order), everything)
         wide = max(34, max(_width(game.describe(k)) for k in keys) + 2)
@@ -244,6 +304,10 @@ def show(game, saved: dict, say, everything: bool = False) -> None:
 
     algo = ALGOS[saved.get("algo", "cfr")]
     say(f"{algo} 训练 {saved['iterations']} 轮学到的策略（可剥削度 {saved['exploitability']:.4f}）")
+    if game.name == "pushfold":
+        _pushfold_show(game, learned, say)
+        _curve(saved, say)
+        return
     say("两个动作的决策点只写主动的那个（下注或跟注）出多少，剩下的就是过牌或弃牌；三个动作的全写。")
     say()
     keys, hidden = _pick(sorted(sets, key=lambda k: (sets[k][0], order(k))), everything)
@@ -283,6 +347,10 @@ def show(game, saved: dict, say, everything: bool = False) -> None:
     if game.name == "leduc" and game.cards == "JQK":
         _leduc_insight(game, learned, say)
 
+    _curve(saved, say)
+
+
+def _curve(saved: dict, say) -> None:
     if saved.get("history"):
         say()
         say("训练过程（横条按“每格 ×10”画，越短越好）：")
@@ -360,6 +428,8 @@ def main(argv=None, input_fn=input, out=None) -> None:
                         help="用哪种算法：cfr 每轮走完整棵树（默认），mccfr 每轮只抽样走一小部分")
     parser.add_argument("--deck", type=int, choices=sorted(DECKS), default=3, metavar="点数",
                         help="只对 Leduc：牌有几种点数（3 / 6 / 13，每种两张）。越多树越大")
+    parser.add_argument("--stack", type=float, default=10, metavar="大盲数",
+                        help="只对 pushfold：每人有几个大盲（默认 10）")
     parser.add_argument("--race", nargs="?", const=10.0, type=float, metavar="秒",
                         help="两种算法各跑这么多秒（默认 10），比同样时间谁的可剥削度低")
     parser.add_argument("--all", action="store_true", help="决策点很多时也全部列出（默认只列第一轮）")
@@ -374,8 +444,18 @@ def main(argv=None, input_fn=input, out=None) -> None:
 
     if args.deck != 3 and args.game != "leduc":
         parser.error("--deck 只对 Leduc 有用")
-    game = Leduc(DECKS[args.deck]) if args.game == "leduc" else GAMES[args.game]()
-    flags = (f" --deck {args.deck}" if args.deck != 3 else "") + (f" --algo {args.algo}" if args.algo != "cfr" else "")
+    if args.stack != 10 and args.game != "pushfold":
+        parser.error("--stack 只对 pushfold 有用")
+    if args.stack <= 1:
+        parser.error("--stack 要大于 1 个大盲")
+    if args.game == "leduc":
+        game = Leduc(DECKS[args.deck])
+    elif args.game == "pushfold":
+        game = PushFold(args.stack)
+    else:
+        game = GAMES[args.game]()
+    flags = ((f" --deck {args.deck}" if args.deck != 3 else "") + (f" --stack {args.stack:g}" if args.stack != 10 else "")
+             + (f" --algo {args.algo}" if args.algo != "cfr" else ""))
     if args.list:
         list_infosets(game, say, args.all)
         return
@@ -389,7 +469,7 @@ def main(argv=None, input_fn=input, out=None) -> None:
             parser.error("--race 的秒数要大于 0")
         race(game, args.race, args.seed, say)
         return
-    tag = game.name + (str(args.deck) if args.deck != 3 else "")
+    tag = game.name + (str(args.deck) if args.deck != 3 else "") + (f"{args.stack:g}" if args.game == "pushfold" else "")
     path = Path(args.strategy_file) if args.strategy_file else _default_dir() / f"{tag}-{args.algo}.json"
     if args.train is not None:
         if args.train < 0:

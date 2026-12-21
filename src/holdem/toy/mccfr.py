@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import random
 
-from .base import CHANCE, Strategy, sample
+from .base import CHANCE, Strategy, draw, sample
 from .cfr import regret_matching
 
 
@@ -61,7 +61,7 @@ class MCCFR:
             return game.payoff(s)[me]
         p = game.player(s)
         if p == CHANCE:  # 发牌：只抽一种
-            return self._walk(game.next(s, sample(game.chance(s), self.rng)), me)
+            return self._walk(game.next(s, draw(game, s, self.rng)), me)
 
         key = game.infoset(s)
         regret = self.regret.get(key)

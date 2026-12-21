@@ -6,6 +6,7 @@
     is_over(s)        这一手结束了吗
     player(s)         轮到谁：0 / 1，或者 CHANCE（轮到“发牌”）
     chance(s)         轮到发牌时：所有发法和各自的概率 [(发法, 概率), ...]
+    draw(s, rng)      （可选）轮到发牌时直接抽一种。发法多到列不完时用，抽样的算法只需要它
     actions(s)        轮到玩家时能做的动作
     next(s, a)        做了动作 a 之后的新状态（状态不可变，每次返回新的）
     payoff(s)         结束时每人净赢多少（两人相加为 0）
@@ -131,11 +132,18 @@ def sample(options, rng: random.Random):
     return options[-1][0]
 
 
+def draw(game, s, rng: random.Random):
+    """轮到发牌时抽一种发法。发法太多的游戏可以自己提供 draw(s, rng)，不用把所有发法列出来。"""
+    if hasattr(game, "draw"):
+        return game.draw(s, rng)
+    return sample(game.chance(s), rng)
+
+
 def deal(game, rng: random.Random):
     """从起点开始，把“发牌”都随机走完，停在第一个需要玩家决定的状态。"""
     s = game.root()
     while not game.is_over(s) and game.player(s) == CHANCE:
-        s = game.next(s, sample(game.chance(s), rng))
+        s = game.next(s, draw(game, s, rng))
     return s
 
 
@@ -144,7 +152,7 @@ def play_out(game, strategy: Strategy, rng: random.Random) -> tuple[float, float
     s = game.root()
     while not game.is_over(s):
         if game.player(s) == CHANCE:
-            a = sample(game.chance(s), rng)
+            a = draw(game, s, rng)
         else:
             a = sample(list(strategy[game.infoset(s)].items()), rng)
         s = game.next(s, a)
