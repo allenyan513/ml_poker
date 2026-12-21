@@ -108,6 +108,10 @@ class Kuhn:
             "answer": ("教科书最优解", self.answer()),
         }
 
+    def closest_answer(self, strategy: Strategy) -> Strategy:
+        """和 strategy 最接近的那个教科书最优解：先手的解有一族，按它拿 J 的诈唬频率来挑。"""
+        return self.answer(min(max(strategy["J:"]["b"], 0.0), 1 / 3))
+
     def answer(self, alpha: float = 1 / 3) -> Strategy:
         """教科书上的最优解（纳什均衡），用来对答案。
 
