@@ -9,6 +9,8 @@
     uv run toy kuhn --opponent cfr      # 和 CFR 学出来的策略玩
     uv run toy kuhn --show              # 看它学到了什么：和教科书对照、诈唬实验、训练曲线
     uv run toy leduc ...                # 同样的命令换成 Leduc 扑克（决策点多，默认只列第一轮，--all 列全部）
+    uv run toy leduc --train --algo mccfr   # 换成抽样的 CFR 来训练
+    uv run toy leduc --deck 13 --race 20    # 13 种点数的大树上，两种算法各跑 20 秒比一比
 """
 
 from __future__ import annotations
@@ -22,13 +24,15 @@ import time
 import unicodedata
 from pathlib import Path
 
-from .base import CHANCE, deal, expected_value, infosets, reach, sample, uniform
+from .base import CHANCE, deal, expected_value, infosets, reach, sample, size, uniform
 from .cfr import CFR
 from .exploit import best_response, exploitability
 from .kuhn import Kuhn
-from .leduc import Leduc
+from .leduc import DECKS, Leduc
+from .mccfr import MCCFR
 
 GAMES = {"kuhn": Kuhn, "leduc": Leduc}
+ALGOS = {"cfr": "CFR", "mccfr": "抽样 CFR"}
 RULES = {
     "kuhn": "规则：3 张牌 J < Q < K，每人发 1 张。各放 1 个底注，只有一轮下注，每次只能下 1 个。\n"
             "      没人下注摊牌赢 1；下注被跟后摊牌赢 2；弃牌的人输 1。",
@@ -123,27 +127,74 @@ def checkpoints(total: int) -> list[int]:
     return marks + [total]
 
 
-def train(game, iterations: int, path: Path, say) -> None:
-    solver = CFR(game)
-    say(f"用 CFR 训练 {game.title}：自己和自己打 {iterations} 轮，从乱打开始。")
+def _solver(game, algo: str, seed):
+    return MCCFR(game, seed) if algo == "mccfr" else CFR(game)
+
+
+def train(game, iterations: int, path: Path, say, algo: str = "cfr", seed=None, flags: str = "") -> None:
+    solver = _solver(game, algo, seed)
+    blank = uniform(game)  # 抽样版没走到过的决策点按乱打算
+    say(f"用 {ALGOS[algo]} 训练 {game.title}：自己和自己打 {iterations} 轮，从乱打开始。")
+    if algo == "mccfr":
+        say("每轮只抽样走树的一小部分，所以一轮很便宜、要的轮数多，曲线会有点抖。")
     say(f"可剥削度越接近 0 越好；{game.value_note}。")
     say()
-    say(f"  {_pad('轮数', 10)}{_pad('可剥削度', 12)}先手平均每手")
-    started = time.time()
+    say(f"  {_pad('轮数', 10)}{_pad('用时', 10)}{_pad('可剥削度', 12)}先手平均每手")
+    spent = 0.0  # 只算训练的时间，不算中途量可剥削度的时间
     history = []
     for mark in checkpoints(iterations):
+        started = time.perf_counter()
         solver.run(mark - solver.iterations)
-        avg = solver.average()
-        history.append([mark, exploitability(game, avg), expected_value(game, avg)[0]])
-        say(f"  {mark:<10}{history[-1][1]:<12.5f}{history[-1][2]:+.5f}")
-    avg = solver.average()
+        spent += time.perf_counter() - started
+        avg = {**blank, **solver.average()}
+        history.append([mark, exploitability(game, avg), expected_value(game, avg)[0], spent])
+        say(f"  {mark:<10}{_pad(f'{spent:.1f} 秒', 10)}{history[-1][1]:<12.5f}{history[-1][2]:+.5f}")
+    avg = {**blank, **solver.average()}
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"game": game.name, "iterations": iterations,
+    path.write_text(json.dumps({"game": game.name, "algo": algo, "iterations": iterations,
                                 "exploitability": history[-1][1], "history": history, "strategy": avg},
                                ensure_ascii=False, indent=1), encoding="utf-8")
     say()
-    say(f"用时 {time.time() - started:.1f} 秒。学到的策略存到了 {path}")
-    say(f"和它打一局：pnpm poker:{game.name} --opponent cfr    看它学到了什么：pnpm poker:{game.name} --show")
+    if algo == "mccfr":
+        say(f"一共走过 {solver.nodes} 个局面，平均每轮 {solver.nodes / iterations:.1f} 个；整棵树有 {size(game)} 个。")
+    say(f"训练用时 {spent:.1f} 秒。学到的策略存到了 {path}")
+    say(f"和它打一局：pnpm poker:{game.name} --opponent cfr{flags}    "
+        f"看它学到了什么：pnpm poker:{game.name} --show{flags}")
+
+
+def race(game, seconds: float, seed, say) -> None:
+    """同样的时间，原版 CFR 和抽样 CFR 各学到什么程度。"""
+    blank = uniform(game)
+    total = size(game)
+    marks = [seconds * share for share in (0.1, 0.3, 1.0)]
+    say(f"同样的时间，哪种算法学得好？{game.title}，各跑 {seconds:g} 秒。")
+    say(f"这棵树一共 {total} 个局面、{len(blank)} 个决策点。原版 CFR 每轮全走一遍，抽样 CFR 每轮只走一小部分。")
+    say()
+    rows = {}
+    for algo, chunk in (("cfr", 1), ("mccfr", 100)):
+        solver = _solver(game, algo, seed)
+        spent = 0.0
+        rows[algo] = []
+        for mark in marks:
+            while spent < mark:
+                started = time.perf_counter()
+                solver.run(chunk)
+                spent += time.perf_counter() - started
+            rows[algo].append((solver.iterations, exploitability(game, {**blank, **solver.average()})))
+        if algo == "mccfr":
+            per_round = solver.nodes / solver.iterations
+    say(f"  {_pad('用时', 10)}{_pad('原版 CFR 轮数', 16)}{_pad('可剥削度', 12)}{_pad('抽样 CFR 轮数', 16)}可剥削度")
+    for mark, (n0, e0), (n1, e1) in zip(marks, rows["cfr"], rows["mccfr"]):
+        say(f"  {_pad(f'{mark:g} 秒', 10)}{n0:<16}{e0:<12.4f}{n1:<16}{e1:.4f}")
+    say()
+    say(f"原版每轮走 {total} 个局面，抽样版平均每轮 {per_round:.1f} 个，便宜 {total / per_round:.0f} 倍。")
+    e0, e1 = rows["cfr"][-1][1], rows["mccfr"][-1][1]
+    if abs(e1 - e0) < 0.15 * max(e0, e1):
+        say(f"同样 {seconds:g} 秒，两种算法差不多（原版 {e0:.4f}，抽样版 {e1:.4f}）：这棵树的大小正好在分界线附近。")
+    elif e1 < e0:
+        say(f"同样 {seconds:g} 秒，抽样版的可剥削度更低（{e1:.4f} 对 {e0:.4f}）：树大的时候抽样划算。")
+    else:
+        say(f"同样 {seconds:g} 秒，原版的可剥削度更低（{e0:.4f} 对 {e1:.4f}）：树小的时候全走一遍更准、不吃亏。")
 
 
 def _bar(value: float, low: float, high: float, width: int = 30, log: bool = False) -> str:
@@ -191,12 +242,13 @@ def show(game, saved: dict, say, everything: bool = False) -> None:
     sets = infosets(game)
     ref = game.closest_answer(learned) if hasattr(game, "closest_answer") else None
 
-    say(f"CFR 训练 {saved['iterations']} 轮学到的策略（可剥削度 {saved['exploitability']:.4f}）")
+    algo = ALGOS[saved.get("algo", "cfr")]
+    say(f"{algo} 训练 {saved['iterations']} 轮学到的策略（可剥削度 {saved['exploitability']:.4f}）")
     say("两个动作的决策点只写主动的那个（下注或跟注）出多少，剩下的就是过牌或弃牌；三个动作的全写。")
     say()
     keys, hidden = _pick(sorted(sets, key=lambda k: (sets[k][0], order(k))), everything)
     wide = max(34, max(_width(game.describe(k)) for k in keys) + 2)
-    head = f"  {_pad('决策点', 10)}{_pad('谁、拿什么牌、之前发生了什么', wide)}{_pad('CFR 学到的', 26)}"
+    head = f"  {_pad('决策点', 10)}{_pad('谁、拿什么牌、之前发生了什么', wide)}{_pad('学到的', 26)}"
     say(head + ("教科书最优解" if ref else ""))
     for key in keys:
         acts = sets[key][1]
@@ -228,7 +280,7 @@ def show(game, saved: dict, say, everything: bool = False) -> None:
         say("  诈唬太少，对手就放心弃牌，你的 K 赢不到跟注；诈唬太多，对手就总是跟注抓你。")
         say("  正好 1/3 时，对手的 Q 跟注和弃牌一样，怎么选都占不到便宜。")
 
-    if game.name == "leduc":
+    if game.name == "leduc" and game.cards == "JQK":
         _leduc_insight(game, learned, say)
 
     if saved.get("history"):
@@ -236,13 +288,15 @@ def show(game, saved: dict, say, everything: bool = False) -> None:
         say("训练过程（横条按“每格 ×10”画，越短越好）：")
         say()
         say(f"  {_pad('轮数', 10)}{_pad('可剥削度', 12)}")
-        for mark, cost, _ in saved["history"]:
+        for mark, cost, *_ in saved["history"]:
             say(f"  {mark:<10}{cost:<12.5f}{_bar(cost, 1e-4, 10.0, log=True)}")
 
 
 def play(game, opponent, label: str, rng: random.Random, input_fn, say) -> None:
     say(f"{game.title}：你对 {label}")
     say(RULES[game.name])
+    if getattr(game, "cards", "JQK") != "JQK":
+        say(f"      这一桌换了牌：{' '.join(game.cards)} 各两张，规则不变。")
     say("输入动作前面的字母，q 结束。")
     total = 0.0
     hands = 0
@@ -301,9 +355,15 @@ def main(argv=None, input_fn=input, out=None) -> None:
                         help="对手：random 乱打（默认），answer 教科书最优解，cfr 训练出来的策略")
     parser.add_argument("--show", action="store_true", help="看训练出的策略学到了什么")
     parser.add_argument("--train", nargs="?", const=0, type=int, metavar="轮数",
-                        help="用 CFR 训练并存下策略（默认 Kuhn 10 万轮，Leduc 1 万轮）")
+                        help="训练并存下策略（默认 Kuhn 10 万轮；Leduc 原版 1 万轮、抽样版 50 万轮）")
+    parser.add_argument("--algo", choices=sorted(ALGOS), default="cfr",
+                        help="用哪种算法：cfr 每轮走完整棵树（默认），mccfr 每轮只抽样走一小部分")
+    parser.add_argument("--deck", type=int, choices=sorted(DECKS), default=3, metavar="点数",
+                        help="只对 Leduc：牌有几种点数（3 / 6 / 13，每种两张）。越多树越大")
+    parser.add_argument("--race", nargs="?", const=10.0, type=float, metavar="秒",
+                        help="两种算法各跑这么多秒（默认 10），比同样时间谁的可剥削度低")
     parser.add_argument("--all", action="store_true", help="决策点很多时也全部列出（默认只列第一轮）")
-    parser.add_argument("--strategy-file", help="训练出的策略存在哪（默认 data/strategies/<游戏>-cfr.json）")
+    parser.add_argument("--strategy-file", help="训练出的策略存在哪（默认 data/strategies/<游戏>-<算法>.json）")
     parser.add_argument("--measure", nargs="?", const="", metavar="策略名",
                         help="量几套示例策略的可剥削度；给出名字时再显示最会针对它的打法")
     parser.add_argument("--seed", type=int, help="固定随机种子")
@@ -312,7 +372,10 @@ def main(argv=None, input_fn=input, out=None) -> None:
     def say(text: str = "") -> None:
         print(text, file=out, flush=True)
 
-    game = GAMES[args.game]()
+    if args.deck != 3 and args.game != "leduc":
+        parser.error("--deck 只对 Leduc 有用")
+    game = Leduc(DECKS[args.deck]) if args.game == "leduc" else GAMES[args.game]()
+    flags = (f" --deck {args.deck}" if args.deck != 3 else "") + (f" --algo {args.algo}" if args.algo != "cfr" else "")
     if args.list:
         list_infosets(game, say, args.all)
         return
@@ -321,23 +384,31 @@ def main(argv=None, input_fn=input, out=None) -> None:
             parser.error(f"没有叫 {args.measure} 的策略，可选：{' / '.join(game.examples())}")
         measure(game, args.measure or None, say, args.all)
         return
-    path = Path(args.strategy_file) if args.strategy_file else _default_dir() / f"{game.name}-cfr.json"
+    if args.race is not None:
+        if args.race <= 0:
+            parser.error("--race 的秒数要大于 0")
+        race(game, args.race, args.seed, say)
+        return
+    tag = game.name + (str(args.deck) if args.deck != 3 else "")
+    path = Path(args.strategy_file) if args.strategy_file else _default_dir() / f"{tag}-{args.algo}.json"
     if args.train is not None:
         if args.train < 0:
             parser.error("训练轮数至少是 1")
-        train(game, args.train or game.default_iterations, path, say)
+        default = game.default_iterations_mccfr if args.algo == "mccfr" else game.default_iterations
+        train(game, args.train or default, path, say, args.algo, args.seed, flags)
         return
     saved = None
     if args.show or args.opponent == "cfr":
         if not path.exists():
-            parser.error(f"还没有训练出来的策略（{path}）。先运行：pnpm poker:{game.name} --train")
+            parser.error(f"还没有训练出来的策略（{path}）。先运行：pnpm poker:{game.name} --train{flags}")
         saved = json.loads(path.read_text(encoding="utf-8"))
     if args.show:
         show(game, saved, say, args.all)
         return
     if args.opponent == "cfr":
         opponent = saved["strategy"]
-        label = f"CFR 训练 {saved['iterations']} 轮学出来的策略（可剥削度 {saved['exploitability']:.4f}）"
+        label = (f"{ALGOS[saved.get('algo', 'cfr')]} 训练 {saved['iterations']} 轮学出来的策略"
+                 f"（可剥削度 {saved['exploitability']:.4f}）")
     elif args.opponent == "answer":
         if not hasattr(game, "answer"):
             parser.error(f"{game.title}没有现成的教科书最优解。先训练，再用 --opponent cfr")

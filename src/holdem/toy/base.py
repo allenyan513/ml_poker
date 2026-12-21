@@ -59,6 +59,22 @@ def terminals(game) -> list:
     return out
 
 
+def size(game) -> int:
+    """整棵树一共多少个局面（发牌、决策、结局都算）。原版 CFR 每一轮都要全走一遍。"""
+    count = 0
+    stack = [game.root()]
+    while stack:
+        s = stack.pop()
+        count += 1
+        if game.is_over(s):
+            continue
+        if game.player(s) == CHANCE:
+            stack.extend(game.next(s, a) for a, _ in game.chance(s))
+        else:
+            stack.extend(game.next(s, a) for a in game.actions(s))
+    return count
+
+
 def uniform(game) -> Strategy:
     """乱打：每个决策点上所有动作等概率。"""
     return {key: {a: 1 / len(acts) for a in acts} for key, (_, acts) in infosets(game).items()}

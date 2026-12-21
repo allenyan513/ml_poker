@@ -31,6 +31,7 @@ class Kuhn:
     action_names = ACTION_NAMES
     value_note = "最优解下先手平均每手输 1/18 ≈ 0.0556"
     default_iterations = 100_000  # --train 不给轮数时跑多少
+    default_iterations_mccfr = 100_000
 
     def root(self):
         return ((), "")

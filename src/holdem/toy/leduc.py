@@ -11,6 +11,9 @@
 花色在这里没有用，所以状态里只记点数：发牌的概率按“每个点数两张”算。
 按点数算有 288 个决策点；如果把 6 张牌当成各不相同来数，就是文献里常见的 936 个。
 
+Leduc(cards="9TJQKA") 可以把牌换成更多种点数（仍是每个点数两张），规则不变、树变大：
+3 种点数 1936 个局面，6 种 16291 个，13 种 166336 个。用来比较算法在大树上的表现。
+
 状态 = (两人的底牌, 公共牌, 动作串)。动作：x 过牌、b 下注、r 加注、c 跟注、f 弃牌；
 两轮之间用 / 隔开，比如 "bc/xb" = 第一轮下注、跟注；第二轮过牌、下注。
 """
@@ -20,11 +23,9 @@ from __future__ import annotations
 from .base import CHANCE, Strategy, infosets
 
 CARDS = "JQK"
+DECKS = {3: "JQK", 6: "9TJQKA", 13: "23456789TJQKA"}  # 几种点数 -> 用哪些牌
 ACTION_NAMES = {"x": "过牌", "b": "下注", "r": "加注", "c": "跟注", "f": "弃牌"}
 BET = (2, 4)  # 第一轮、第二轮每次下多少
-
-# 两张底牌的发法：同点数 (2/6)×(1/5)，不同点数 (2/6)×(2/5)
-_DEALS = [((a, b), (1 if a == b else 2) / 15) for a in range(3) for b in range(3)]
 
 
 def _round_done(h: str) -> bool:
@@ -37,6 +38,16 @@ class Leduc:
     action_names = ACTION_NAMES
     value_note = "最优解下先手平均每手约输 0.0856"
     default_iterations = 10_000  # --train 不给轮数时跑多少
+    default_iterations_mccfr = 500_000
+
+    def __init__(self, cards: str = CARDS):
+        self.cards = cards
+        n = len(cards)
+        # 两张底牌的发法。3 种点数时：同点数 (2/6)×(1/5)，不同点数 (2/6)×(2/5)
+        self._deals = [((a, b), (1 if a == b else 2) / (n * (2 * n - 1))) for a in range(n) for b in range(n)]
+        if cards != CARDS:
+            self.title = f"Leduc 扑克（{n} 种点数）"
+            self.value_note = "这副牌没有现成的理论值可以对照"
 
     def root(self):
         return ((), -1, "")
@@ -62,10 +73,11 @@ class Leduc:
     def chance(self, s):
         cards = s[0]
         if not cards:
-            return _DEALS
-        # 剩下 4 张里每个点数还有几张
-        left = [(r, 2 - (cards[0] == r) - (cards[1] == r)) for r in range(3)]
-        return [(r, n / 4) for r, n in left if n]
+            return self._deals
+        # 剩下的牌里每个点数还有几张（3 种点数时剩 4 张）
+        n = len(self.cards)
+        left = [(r, 2 - (cards[0] == r) - (cards[1] == r)) for r in range(n)]
+        return [(r, k / (2 * n - 2)) for r, k in left if k]
 
     def actions(self, s) -> tuple[str, ...]:
         cur = s[2].rpartition("/")[2]
@@ -117,20 +129,20 @@ class Leduc:
     def infoset(self, s) -> str:
         """当前玩家看得到的：自己的底牌、公共牌（翻了才有）、所有动作。比如 'KQ:bc/x'。"""
         cards, board, h = s
-        seen = CARDS[cards[self.player(s)]] + (CARDS[board] if board >= 0 else "")
+        seen = self.cards[cards[self.player(s)]] + (self.cards[board] if board >= 0 else "")
         return f"{seen}:{h}"
 
     # ---- 给人看的 ----
 
     def hand(self, s, player: int) -> str:
-        return CARDS[s[0][player]]
+        return self.cards[s[0][player]]
 
     def public(self, s) -> str:
-        return f"公共牌：{CARDS[s[1]]}" if s[1] >= 0 else ""
+        return f"公共牌：{self.cards[s[1]]}" if s[1] >= 0 else ""
 
     def sort_key(self, key: str):
         seen, h = key.split(":")
-        return (h.count("/"), len(h), h, [CARDS.index(c) for c in seen])
+        return (h.count("/"), len(h), h, [self.cards.index(c) for c in seen])
 
     def describe(self, key: str) -> str:
         seen, h = key.split(":")
