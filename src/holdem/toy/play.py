@@ -5,17 +5,23 @@
     uv run toy kuhn --opponent answer   # 和教科书最优解玩
     uv run toy kuhn --measure           # 量几套策略的可剥削度
     uv run toy kuhn --measure honest    # 再看最会针对“老实人”的打法长什么样
+    uv run toy kuhn --train             # 用 CFR 训练 10 万轮，存下学到的策略
+    uv run toy kuhn --opponent cfr      # 和 CFR 学出来的策略玩
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import random
 import sys
+import time
 import unicodedata
+from pathlib import Path
 
-from .base import deal, infosets, reach, sample, uniform
-from .exploit import best_response
+from .base import deal, expected_value, infosets, reach, sample, uniform
+from .cfr import CFR
+from .exploit import best_response, exploitability
 from .kuhn import Kuhn
 
 GAMES = {"kuhn": Kuhn}
@@ -73,6 +79,36 @@ def measure(game, detail: str | None, say) -> None:
             say(f"    {_pad(key, 6)}{_pad(game.describe(key), 34)}→ {todo}")
 
 
+def checkpoints(total: int) -> list[int]:
+    """训练中途在哪些轮数停下来量一次：1、10、100……最后一轮。"""
+    marks, n = [], 1
+    while n < total:
+        marks.append(n)
+        n *= 10
+    return marks + [total]
+
+
+def train(game, iterations: int, path: Path, say) -> None:
+    solver = CFR(game)
+    say(f"用 CFR 训练 {game.title}：自己和自己打 {iterations} 轮，从乱打开始。")
+    say("可剥削度越接近 0 越好；最优解下先手平均每手输 1/18 ≈ 0.0556。")
+    say()
+    say(f"  {_pad('轮数', 10)}{_pad('可剥削度', 12)}先手平均每手")
+    started = time.time()
+    for mark in checkpoints(iterations):
+        solver.run(mark - solver.iterations)
+        avg = solver.average()
+        say(f"  {mark:<10}{exploitability(game, avg):<12.5f}{expected_value(game, avg)[0]:+.5f}")
+    avg = solver.average()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"game": game.name, "iterations": iterations,
+                                "exploitability": exploitability(game, avg), "strategy": avg},
+                               ensure_ascii=False, indent=1), encoding="utf-8")
+    say()
+    say(f"用时 {time.time() - started:.1f} 秒。学到的策略存到了 {path}")
+    say(f"和它打一局：pnpm poker:{game.name} --opponent cfr")
+
+
 def play(game, opponent, label: str, rng: random.Random, input_fn, say) -> None:
     say(f"{game.title}：你对 {label}")
     say(RULES[game.name])
@@ -114,13 +150,21 @@ def play(game, opponent, label: str, rng: random.Random, input_fn, say) -> None:
     say("再见。")
 
 
+def _default_dir() -> Path:
+    root = Path(__file__).resolve().parents[3]  # apps/poker
+    return (root if (root / "pyproject.toml").exists() else Path.cwd()) / "data" / "strategies"
+
+
 def main(argv=None, input_fn=input, out=None) -> None:
     out = out or sys.stdout
     parser = argparse.ArgumentParser(prog="toy", description="小游戏：列出决策点，或者和固定策略对打")
     parser.add_argument("game", nargs="?", default="kuhn", choices=sorted(GAMES))
     parser.add_argument("--list", action="store_true", help="列出这个游戏的所有决策点")
-    parser.add_argument("--opponent", choices=("random", "answer"), default="random",
-                        help="对手：random 乱打（默认），answer 教科书最优解")
+    parser.add_argument("--opponent", choices=("random", "answer", "cfr"), default="random",
+                        help="对手：random 乱打（默认），answer 教科书最优解，cfr 训练出来的策略")
+    parser.add_argument("--train", nargs="?", const=100_000, type=int, metavar="轮数",
+                        help="用 CFR 训练并存下策略（默认 10 万轮）")
+    parser.add_argument("--strategy-file", help="训练出的策略存在哪（默认 data/strategies/<游戏>-cfr.json）")
     parser.add_argument("--measure", nargs="?", const="", metavar="策略名",
                         help="量几套示例策略的可剥削度；给出名字时再显示最会针对它的打法")
     parser.add_argument("--seed", type=int, help="固定随机种子")
@@ -138,7 +182,19 @@ def main(argv=None, input_fn=input, out=None) -> None:
             parser.error(f"没有叫 {args.measure} 的策略，可选：{' / '.join(game.examples())}")
         measure(game, args.measure or None, say)
         return
-    if args.opponent == "answer":
+    path = Path(args.strategy_file) if args.strategy_file else _default_dir() / f"{game.name}-cfr.json"
+    if args.train is not None:
+        if args.train < 1:
+            parser.error("训练轮数至少是 1")
+        train(game, args.train, path, say)
+        return
+    if args.opponent == "cfr":
+        if not path.exists():
+            parser.error(f"还没有训练出来的策略（{path}）。先运行：pnpm poker:{game.name} --train")
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        opponent = saved["strategy"]
+        label = f"CFR 训练 {saved['iterations']} 轮学出来的策略（可剥削度 {saved['exploitability']:.4f}）"
+    elif args.opponent == "answer":
         opponent, label = game.answer(), "教科书最优解（理论上没人能长期赢它）"
     else:
         opponent, label = uniform(game), "乱打的对手（每个动作一半一半）"
