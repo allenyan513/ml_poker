@@ -1,0 +1,25 @@
+[project]
+name = "holdem"
+version = "0.1.0"
+description = "德州扑克：命令行可玩的无限注德州 + 第一代规则机器人，以后在同一个引擎上训练 AI"
+requires-python = ">=3.11"
+# 引擎、机器人、命令行都只用标准库：以后要搬到浏览器（Pyodide）或拿去训练都不用改
+dependencies = []
+
+[project.scripts]
+poker = "holdem.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/holdem"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
