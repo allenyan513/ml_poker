@@ -85,6 +85,29 @@ class Kuhn:
         story = {"": "刚发完牌", "x": "先手过牌", "b": "先手下注", "xb": "自己过牌，后手下注"}[h]
         return f"{who}拿 {card}：{story}"
 
+    def examples(self) -> dict[str, tuple[str, Strategy]]:
+        """几套有名字的策略，拿来给量尺试刀：{名字: (中文说明, 策略)}。"""
+        def fixed(rule) -> Strategy:
+            # rule(牌, 面对下注吗) -> 这个决策点上选哪个动作
+            out = {}
+            for card in CARDS:
+                for h in ("", "xb", "x", "b"):
+                    acts = ("f", "c") if h.endswith("b") else ("x", "b")
+                    pick = rule(card, h.endswith("b"))
+                    out[f"{card}:{h}"] = {a: 1.0 if a == pick else 0.0 for a in acts}
+            return out
+
+        even = {f"{card}:{h}": dict.fromkeys(("f", "c") if h.endswith("b") else ("x", "b"), 0.5)
+                for card in CARDS for h in ("", "xb", "x", "b")}
+        return {
+            "random": ("乱打：每个动作一半一半", even),
+            "maniac": ("疯子：永远下注，永远跟注", fixed(lambda card, facing: "c" if facing else "b")),
+            "honest": ("老实人：只有拿 K 才下注、才跟注",
+                       fixed(lambda card, facing: ("c" if card == "K" else "f") if facing
+                             else ("b" if card == "K" else "x"))),
+            "answer": ("教科书最优解", self.answer()),
+        }
+
     def answer(self, alpha: float = 1 / 3) -> Strategy:
         """教科书上的最优解（纳什均衡），用来对答案。
 

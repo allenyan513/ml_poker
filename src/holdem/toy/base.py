@@ -84,6 +84,26 @@ def expected_value(game, strategy: Strategy, state=None) -> tuple[float, float]:
     return v0, v1
 
 
+def reach(game, strategy: Strategy) -> dict[str, float]:
+    """两人都按 strategy 打时，每个决策点有多大概率会出现。0 = 永远走不到。"""
+    out = {key: 0.0 for key in infosets(game)}
+
+    def walk(s, prob: float) -> None:
+        if game.is_over(s) or prob == 0:
+            return
+        if game.player(s) == CHANCE:
+            branches = game.chance(s)
+        else:
+            key = game.infoset(s)
+            out[key] += prob
+            branches = [(a, strategy[key][a]) for a in game.actions(s)]
+        for a, p in branches:
+            walk(game.next(s, a), prob * p)
+
+    walk(game.root(), 1.0)
+    return out
+
+
 def sample(options, rng: random.Random):
     """按概率抽一个：options 是 [(选项, 概率), ...]。"""
     r = rng.random()

@@ -3,6 +3,8 @@
     uv run toy kuhn --list              # 列出 12 个决策点
     uv run toy kuhn                     # 和乱打的对手玩
     uv run toy kuhn --opponent answer   # 和教科书最优解玩
+    uv run toy kuhn --measure           # 量几套策略的可剥削度
+    uv run toy kuhn --measure honest    # 再看最会针对“老实人”的打法长什么样
 """
 
 from __future__ import annotations
@@ -12,7 +14,8 @@ import random
 import sys
 import unicodedata
 
-from .base import deal, infosets, sample, uniform
+from .base import deal, infosets, reach, sample, uniform
+from .exploit import best_response
 from .kuhn import Kuhn
 
 GAMES = {"kuhn": Kuhn}
@@ -39,6 +42,35 @@ def list_infosets(game, say) -> None:
         _, acts = sets[key]
         names = " / ".join(game.action_names[a] for a in acts)
         say(f"  {_pad(key, 8)}{_pad(game.describe(key), 36)}{names}")
+
+
+def measure(game, detail: str | None, say) -> None:
+    """量每套示例策略的可剥削度；detail 指定一套时，再打印最会针对它的打法。"""
+    examples = game.examples()
+    order = getattr(game, "sort_key", lambda key: key)
+    say("可剥削度 = 对手看过你的整张策略表后，用最克制你的打法，平均每手赢你多少。")
+    say("越小越好，0 就是没人能占到便宜。")
+    say()
+    say(f"  {_pad('策略', 42)}{_pad('对手坐先手赢', 14)}{_pad('对手坐后手赢', 14)}可剥削度（两者平均）")
+    for name, (label, strategy) in examples.items():
+        b0, _ = best_response(game, strategy, 0)
+        b1, _ = best_response(game, strategy, 1)
+        say(f"  {_pad(f'{name}  {label}', 42)}{_pad(f'{b0:+.3f}', 14)}{_pad(f'{b1:+.3f}', 14)}{(b0 + b1) / 2:.3f}")
+    if detail is None:
+        say()
+        say(f"想看对手具体怎么针对某一套：--measure 加名字，比如 --measure honest")
+        return
+    label, strategy = examples[detail]
+    say()
+    say(f"最会针对「{label}」的打法：")
+    for seat in (0, 1):
+        won, plan = best_response(game, strategy, seat)
+        say(f"  对手坐{'先手' if seat == 0 else '后手'}，平均每手赢 {won:+.3f}")
+        seen = reach(game, {**strategy, **plan})  # 他这样打时，每个决策点会不会出现
+        for key in sorted(plan, key=order):
+            pick = max(plan[key], key=plan[key].get)
+            todo = game.action_names[pick] if seen[key] > 0 else "（这样打不会走到这里）"
+            say(f"    {_pad(key, 6)}{_pad(game.describe(key), 34)}→ {todo}")
 
 
 def play(game, opponent, label: str, rng: random.Random, input_fn, say) -> None:
@@ -89,6 +121,8 @@ def main(argv=None, input_fn=input, out=None) -> None:
     parser.add_argument("--list", action="store_true", help="列出这个游戏的所有决策点")
     parser.add_argument("--opponent", choices=("random", "answer"), default="random",
                         help="对手：random 乱打（默认），answer 教科书最优解")
+    parser.add_argument("--measure", nargs="?", const="", metavar="策略名",
+                        help="量几套示例策略的可剥削度；给出名字时再显示最会针对它的打法")
     parser.add_argument("--seed", type=int, help="固定随机种子")
     args = parser.parse_args(argv)
 
@@ -98,6 +132,11 @@ def main(argv=None, input_fn=input, out=None) -> None:
     game = GAMES[args.game]()
     if args.list:
         list_infosets(game, say)
+        return
+    if args.measure is not None:
+        if args.measure and args.measure not in game.examples():
+            parser.error(f"没有叫 {args.measure} 的策略，可选：{' / '.join(game.examples())}")
+        measure(game, args.measure or None, say)
         return
     if args.opponent == "answer":
         opponent, label = game.answer(), "教科书最优解（理论上没人能长期赢它）"
