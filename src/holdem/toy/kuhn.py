@@ -29,6 +29,8 @@ class Kuhn:
     name = "kuhn"
     title = "Kuhn 扑克"
     action_names = ACTION_NAMES
+    value_note = "最优解下先手平均每手输 1/18 ≈ 0.0556"
+    default_iterations = 100_000  # --train 不给轮数时跑多少
 
     def root(self):
         return ((), "")
