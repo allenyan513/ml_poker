@@ -46,6 +46,7 @@ class HeadsUp:
     def __init__(self, rules: Rules = Rules(), cards=exact_cards):
         self.rules = rules
         self.tree = Tree(rules)
+        self._judged, self._winner = None, 0
         self.cards = cards  # (底牌, 看得到的公共牌) -> 写进决策点的字符串；第 4 步在这里换成分档
         self.title = f"单挑无限注德州（{rules.stack // rules.bb} 个大盲，下注方案 {describe_rules(rules)}）"
 
@@ -79,12 +80,12 @@ class HeadsUp:
         if node.over == 1:  # 有人弃牌：输掉已经放进去的
             lost = node.put[node.folder] / bb
             return (-lost, lost) if node.folder == 0 else (lost, -lost)
-        board = list(deal[4:])
-        mine, theirs = evaluate(list(deal[0:2]) + board), evaluate(list(deal[2:4]) + board)
-        if mine == theirs:
-            return (0.0, 0.0)
-        won = node.put[0] / bb  # 摊牌时两人投入相同
-        return (won, -won) if mine > theirs else (-won, won)
+        if deal is not self._judged:  # 同一手牌会走到很多个摊牌的结局：比一次牌就够了
+            board = list(deal[4:9])
+            mine, theirs = evaluate(list(deal[0:2]) + board), evaluate(list(deal[2:4]) + board)
+            self._judged, self._winner = deal, (mine > theirs) - (mine < theirs)
+        won = self._winner * node.put[0] / bb  # 摊牌时两人投入相同
+        return (won, -won)
 
     def infoset(self, s) -> str:
         """当前玩家看得到的：自己的底牌、已经翻开的公共牌、所有动作。"""

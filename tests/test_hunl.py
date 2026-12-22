@@ -63,6 +63,14 @@ def test_fold_and_tie():
     assert game.payoff(walk(tie, "ac")) == (0.0, 0.0)
 
 
+def test_showdown_is_judged_per_deal():
+    """同一手牌只比一次牌；换一手牌要重新比。"""
+    a = walk(dealt("As Kd | 7c 7d | Ah 8s 2c 9d 3h"), "ac")
+    b = walk(dealt("7c 7d | As Kd | Ah 8s 2c 9d 3h"), "ac")
+    assert [game.payoff(s) for s in (a, b, a, a, b)] == [(100.0, -100.0), (-100.0, 100.0), (100.0, -100.0),
+                                                        (100.0, -100.0), (-100.0, 100.0)]
+
+
 def test_infoset_hides_what_the_player_cannot_see():
     a = walk(dealt("As Kd | 7c 7d | Ah 8s 2c 9d 3h"), "pc")
     b = walk(dealt("Qs Qh | 7c 7d | Ah 8s 2c 5d 4h"), "pc")  # 对手的牌、还没翻开的转牌河牌都换了
