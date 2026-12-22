@@ -9,6 +9,7 @@ dependencies = []
 [project.scripts]
 poker = "holdem.cli:main"
 toy = "holdem.toy.play:main"
+tree = "holdem.hunl:main"
 
 [build-system]
 requires = ["hatchling"]
