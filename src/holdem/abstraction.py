@@ -344,9 +344,12 @@ def try_training(k: int, pool: Pool, seconds: float, seed: int, say, cuts: dict 
             "bet": bet, "call": call, "edge": total / hands}
 
 
-def play_hand(game: HeadsUp, by_seat, rng: random.Random) -> tuple[float, float]:
-    """两个策略各坐一个位置打一手。策略是 None，或者某个决策点它没见过，就在能做的动作里随便挑。"""
-    s = game.next(game.root(), game.draw(game.root(), rng))
+def play_hand(game: HeadsUp, by_seat, rng: random.Random, deal=None) -> tuple[float, float]:
+    """两个策略各坐一个位置打一手。策略是 None，或者某个决策点它没见过，就在能做的动作里随便挑。
+
+    策略里每个动作的数字是权重，不要求加起来等于 1。deal 可以指定发哪手牌（不给就抽一手）。
+    """
+    s = game.next(game.root(), game.draw(game.root(), rng) if deal is None else deal)
     while not game.is_over(s):
         strategy = by_seat[s[1].player]
         probs = strategy.get(game.infoset(s)) if strategy else None
