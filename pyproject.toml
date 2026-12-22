@@ -12,6 +12,7 @@ toy = "holdem.toy.play:main"
 tree = "holdem.hunl:main"
 buckets = "holdem.abstraction:main"
 blueprint = "holdem.blueprint:main"
+arena = "holdem.arena:main"
 
 [build-system]
 requires = ["hatchling"]

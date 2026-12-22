@@ -61,3 +61,19 @@ def test_same_seed_same_cards(tmp_path):
     a = run(["c", "", "c", "q"], "--bots", "t", "--seed", "9", "--no-log")
     b = run(["c", "", "c", "q"], "--bots", "t", "--seed", "9", "--no-log")
     assert a == b
+
+
+def test_blueprint_ai_as_opponent(tmp_path):
+    text = run(["c", ""] * 40, "--bots", "a", "--seed", "6", "--fast", "--log-dir", str(tmp_path))
+    assert "新的一局：你 对 机器人（蓝图 AI）" in text and "机器人·蓝图 AI" in text
+    assert "Traceback" not in text and "这一局的战绩" in text
+    records = [json.loads(line) for line in next(tmp_path.glob("*.jsonl")).read_text(encoding="utf-8").splitlines()]
+    assert records[0]["players"] == ["human", "a"] and all(sum(r["deltas"]) == 0 for r in records)
+    text = run(["2", "ta", "a", "tt", "q"], "--no-log")                 # 蓝图 AI 只会单挑：两个机器人时不能选
+    assert text.count("a（蓝图 AI）只能单独一个") == 2
+    for bad in ("ta", "aa"):
+        try:
+            run([], "--bots", bad)
+        except SystemExit:
+            continue
+        raise AssertionError(f"--bots {bad} 应该被拒绝")
