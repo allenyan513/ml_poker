@@ -14,6 +14,7 @@ buckets = "holdem.abstraction:main"
 blueprint = "holdem.blueprint:main"
 arena = "holdem.arena:main"
 net = "holdem.deep.strength:main"
+deep = "holdem.deep.cfr:main"
 
 [build-system]
 requires = ["hatchling"]
