@@ -13,6 +13,7 @@ tree = "holdem.hunl:main"
 buckets = "holdem.abstraction:main"
 blueprint = "holdem.blueprint:main"
 arena = "holdem.arena:main"
+net = "holdem.deep.strength:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -24,6 +25,11 @@ packages = ["src/holdem"]
 [dependency-groups]
 dev = [
     "pytest>=9.1.1",
+]
+# 第四阶段（神经网络）才用得到。游戏、规则机器人、表格 AI 都不依赖它：uv run --group ml ...
+ml = [
+    "numpy>=2.0",
+    "torch>=2.6",
 ]
 
 [tool.pytest.ini_options]
