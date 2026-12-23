@@ -1,12 +1,13 @@
-// 牌桌音效。不带任何音频文件：每个声音都是用 Web Audio 现场合成的（几段噪声和正弦波），
-// 所以没有版权问题，也不用多下载东西。以后想换成真的录音，只要把 SOUNDS 里对应的函数换成播放文件。
+// Table sound effects. No audio files: every sound is synthesised on the spot with Web Audio (a few bursts
+// of noise and sine waves), so there are no copyright issues and nothing extra to download. To switch to
+// real recordings later, just replace the matching function in SOUNDS with one that plays a file.
 //
-// 每个声音是一个函数 (ctx, out, t)：在 ctx 的时间 t 开始，往 out 上接节点。
-// 这样同一份代码既能实时播放，也能交给 OfflineAudioContext 渲染出来检查（见 render）。
+// Each sound is a function (ctx, out, t): it starts at time t of ctx and connects its nodes to out.
+// That way the same code can play live and can also be rendered by an OfflineAudioContext for checking (see render).
 
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 
-/** 一个音：从 freq 滑到 to，音量很快起来再指数衰减。 */
+/** One tone: glides from freq to to; the volume rises fast, then decays exponentially. */
 function tone(ctx, out, t, { freq, to = freq, type = 'sine', dur = 0.1, gain = 0.2 }) {
   const osc = ctx.createOscillator();
   const amp = ctx.createGain();
@@ -21,7 +22,7 @@ function tone(ctx, out, t, { freq, to = freq, type = 'sine', dur = 0.1, gain = 0
   osc.stop(t + dur + 0.02);
 }
 
-/** 一段过了滤波器的噪声：纸牌、筹码的“沙”声都靠它。 */
+/** A burst of filtered noise: the rustle of cards and chips comes from this. */
 function noise(ctx, out, t, { dur = 0.08, gain = 0.2, type = 'highpass', freq = 2000, to = freq, q = 0.7 }) {
   const frames = Math.ceil(ctx.sampleRate * dur);
   const buffer = ctx.createBuffer(1, frames, ctx.sampleRate);
@@ -41,13 +42,13 @@ function noise(ctx, out, t, { dur = 0.08, gain = 0.2, type = 'highpass', freq = 
   src.start(t);
 }
 
-/** 一枚筹码落下：很短的一声脆响。 */
+/** One chip landing: a very short, crisp click. */
 function chip(ctx, out, t, gain = 0.3) {
   tone(ctx, out, t, { freq: rand(2300, 3300), to: rand(1500, 1900), type: 'triangle', dur: 0.045, gain });
   noise(ctx, out, t, { dur: 0.03, gain: gain * 0.6, freq: 4500 });
 }
 
-/** 一摞筹码：n 枚，间隔略有参差。 */
+/** A stack of chips: n of them, with slightly uneven gaps. */
 function chips(ctx, out, t, n, gap = 0.05, gain = 0.3) {
   let at = t;
   for (let i = 0; i < n; i += 1) {
@@ -56,60 +57,60 @@ function chips(ctx, out, t, n, gap = 0.05, gain = 0.3) {
   }
 }
 
-/** 一张牌滑出来 / 翻开。 */
+/** One card sliding out / being turned over. */
 function card(ctx, out, t, gain = 0.5) {
   noise(ctx, out, t, { dur: 0.07, gain, type: 'bandpass', freq: 3200, to: 1800, q: 0.9 });
 }
 
 export const SOUNDS = {
-  // 发牌：两张牌滑到你面前
+  // deal: two cards slide in front of you
   deal(ctx, out, t) { card(ctx, out, t); card(ctx, out, t + 0.11); },
-  // 翻公共牌
+  // turning over board cards
   flop(ctx, out, t) { for (let i = 0; i < 3; i += 1) card(ctx, out, t + i * 0.09, 0.55); },
   turn(ctx, out, t) { card(ctx, out, t, 0.6); },
-  // 下盲注：一枚筹码
+  // posting a blind: one chip
   blind(ctx, out, t) { chip(ctx, out, t, 0.22); },
-  // 过牌：敲两下桌子
+  // check: two knocks on the table
   check(ctx, out, t) {
     for (const at of [0, 0.13]) {
       tone(ctx, out, t + at, { freq: 150, to: 75, dur: 0.08, gain: 0.32 });
       noise(ctx, out, t + at, { dur: 0.025, gain: 0.12, type: 'lowpass', freq: 900 });
     }
   },
-  // 跟注：几枚筹码推出去
+  // call: a few chips pushed forward
   call(ctx, out, t) { chips(ctx, out, t, 3); },
-  // 下注 / 加注：一摞筹码，比跟注多，最后重重落一下
+  // bet / raise: a stack of chips, more than a call, ending with a heavy thump
   raise(ctx, out, t) {
     chips(ctx, out, t, 6, 0.042, 0.34);
     tone(ctx, out, t + 0.3, { freq: 420, to: 640, type: 'triangle', dur: 0.12, gain: 0.16 });
   },
-  // 弃牌：牌扔回去，一声低而软的“唰”
+  // fold: cards tossed back, a low, soft swish
   fold(ctx, out, t) {
     noise(ctx, out, t, { dur: 0.22, gain: 0.75, type: 'bandpass', freq: 1300, to: 380, q: 0.8 });
   },
-  // 全下：所有筹码哗地推出去，底下垫一声闷响
+  // all-in: every chip shoved forward with a rush, over a dull thud
   allin(ctx, out, t) {
     tone(ctx, out, t, { freq: 95, to: 42, dur: 0.5, gain: 0.5 });
     chips(ctx, out, t + 0.03, 12, 0.04, 0.36);
     tone(ctx, out, t + 0.5, { freq: 523, to: 784, type: 'triangle', dur: 0.2, gain: 0.12 });
   },
-  // 轮到你了：轻轻一声
+  // your turn: a gentle chime
   yourturn(ctx, out, t) {
     tone(ctx, out, t, { freq: 880, dur: 0.14, gain: 0.2 });
     tone(ctx, out, t + 0.09, { freq: 1175, dur: 0.18, gain: 0.17 });
   },
-  // 摊牌：翻开底牌
+  // showdown: hole cards turned over
   showdown(ctx, out, t) { card(ctx, out, t, 0.6); card(ctx, out, t + 0.08, 0.6); },
-  // 你赢了：收筹码，加一小段上行的音
+  // you won: chips collected, plus a short rising run of notes
   win(ctx, out, t) {
     chips(ctx, out, t, 7, 0.05, 0.26);
     [523, 659, 784, 1047].forEach((freq, i) => {
       tone(ctx, out, t + 0.05 + i * 0.09, { freq, type: 'triangle', dur: 0.22, gain: 0.2 });
     });
   },
-  // 别人赢了：只有筹码被收走的声音
+  // someone else won: only the sound of chips being taken away
   lose(ctx, out, t) { chips(ctx, out, t, 5, 0.06, 0.2); },
-  // 再买入：一摞新筹码放上桌
+  // rebuy: a fresh stack of chips set on the table
   rebuy(ctx, out, t) { chips(ctx, out, t, 5, 0.035, 0.28); },
 };
 
@@ -117,7 +118,7 @@ let ctx = null;
 let master = null;
 let enabled = localStorage.getItem('poker.sound') !== 'off';
 
-/** 浏览器要求先有一次点击才能出声：第一次播放时再建 AudioContext（那时你已经点过“开始”了）。 */
+/** Browsers need a click before any sound: the AudioContext is created on the first play (by then you have clicked "Start"). */
 function live() {
   if (!ctx) {
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -142,11 +143,11 @@ export const sound = {
     try {
       const c = live();
       if (c) SOUNDS[name](c, master, c.currentTime + 0.01);
-    } catch (err) { // 出不了声不该影响打牌
-      console.warn('音效播放失败', err);
+    } catch (err) { // a failed sound should not get in the way of the game
+      console.warn('Sound playback failed', err);
     }
   },
-  /** 离线渲染一个声音，返回采样（检查“确实有声、没有爆音”用）。 */
+  /** Render one sound offline and return the samples (to check "there really is sound, and no clipping"). */
   async render(name, seconds = 1.2) {
     const off = new OfflineAudioContext(1, Math.ceil(44100 * seconds), 44100);
     const out = off.createGain();

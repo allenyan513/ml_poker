@@ -1,7 +1,8 @@
-"""本地开发服务器：uv run python -m web.server [--port 8020]
+"""Local development server: uv run python -m web.server [--port 8020]
 
-没有任何牌局逻辑：静态文件来自 web/；/holdem.zip 是现打包的 src/holdem（代码 + data/ 里随代码带的数据文件），
-网页里的 Pyodide 解包后直接 import，所以改完 Python 刷新页面就生效。
+No game logic at all: static files come from web/; /holdem.zip is src/holdem zipped on the fly (the code plus
+the data files shipped with it in data/). Pyodide in the page unpacks it and imports it directly, so after
+editing the Python you just refresh the page.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PKG = ROOT.parent / "src" / "holdem"
-KEEP = {".py", ".json", ".gz"}  # .gz 是蓝图 AI 的策略文件
+KEEP = {".py", ".json", ".gz"}  # .gz is the Blueprint AI's strategy file
 
 
 def package_zip() -> bytes:
@@ -49,7 +50,7 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8020)
     args = ap.parse_args()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), partial(Handler, directory=str(ROOT)))
-    print(f"德州扑克: http://localhost:{args.port}", flush=True)
+    print(f"Texas hold'em: http://localhost:{args.port}", flush=True)
     server.serve_forever()
 
 

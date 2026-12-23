@@ -23,31 +23,31 @@ def test_categories():
 
 
 def test_order_and_kickers():
-    assert ev("As Ad Kc 7h 3s") > ev("As Ad Qc 7h 3s")      # 同样一对 A，比踢脚
-    assert ev("Ks Kd 2c 3h 4s") > ev("Qs Qd Ac Kh Js")      # 对子先比对子本身
-    assert ev("As Ad Kc Kh 3s") > ev("As Ad Qc Qh Ks")      # 两对比第二对
-    assert ev("2s 2d 2c 3h 3s") > ev("As Ks Qs Js 9s")      # 葫芦大于同花
-    assert ev("As Kd Qc Jh Ts") == ev("Ah Kc Qd Js Th")     # 花色不分大小
+    assert ev("As Ad Kc 7h 3s") > ev("As Ad Qc 7h 3s")      # same pair of aces, the kicker decides
+    assert ev("Ks Kd 2c 3h 4s") > ev("Qs Qd Ac Kh Js")      # pairs compare by the pair itself first
+    assert ev("As Ad Kc Kh 3s") > ev("As Ad Qc Qh Ks")      # two pair compares the second pair
+    assert ev("2s 2d 2c 3h 3s") > ev("As Ks Qs Js 9s")      # a full house beats a flush
+    assert ev("As Kd Qc Jh Ts") == ev("Ah Kc Qd Js Th")     # suits have no order
 
 
 def test_wheel_is_lowest_straight():
     wheel = ev("As 2d 3c 4h 5s")
     assert category(wheel) == STRAIGHT
     assert wheel < ev("2s 3d 4c 5h 6s")
-    assert describe(wheel) == "5 高顺子"
-    assert category(ev("Ks As 2d 3c 4h")) == HIGH  # 顺子不能绕圈
+    assert describe(wheel) == "5-high straight"
+    assert category(ev("Ks As 2d 3c 4h")) == HIGH  # a straight cannot wrap around
 
 
 def test_best_five_of_seven():
-    assert category(ev("As Ad Kc Kh Qs Qd 2c")) == TWO_PAIR      # 三个对子只算两对
-    assert describe(ev("As Ad Kc Kh Qs Qd 2c")) == "两对 A 和 K"
-    assert describe(ev("7s 7d 7c Kh Ks Kd 2c")) == "葫芦 K 带 7"  # 两个三条
-    assert describe(ev("As Ks Qs Js Ts 9s 2d")) == "皇家同花顺"
-    assert describe(ev("2s 3s 4s 5s 9s Kd Kc")) == "9 高同花"
+    assert category(ev("As Ad Kc Kh Qs Qd 2c")) == TWO_PAIR      # three pairs only count as two pair
+    assert describe(ev("As Ad Kc Kh Qs Qd 2c")) == "Two pair, A and K"
+    assert describe(ev("7s 7d 7c Kh Ks Kd 2c")) == "Full house, K over 7"  # two three-of-a-kinds
+    assert describe(ev("As Ks Qs Js Ts 9s 2d")) == "Royal flush"
+    assert describe(ev("2s 3s 4s 5s 9s Kd Kc")) == "9-high flush"
 
 
 def _naive5(hand):
-    """一个写法完全不同的 5 张牌比较，用来给 evaluate 对答案。"""
+    """A 5-card comparison written in a completely different way, to check evaluate's answers against."""
     ranks = sorted((c >> 2 for c in hand), reverse=True)
     flush = len({c & 3 for c in hand}) == 1
     uniq = sorted(set(ranks), reverse=True)

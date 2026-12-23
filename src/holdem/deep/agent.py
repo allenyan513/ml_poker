@@ -1,22 +1,22 @@
-"""第四阶段第 6 步：网络机器人。拿第 5 步训练好的打法网络坐上第一阶段的真牌桌。
+"""Phase 4, step 6: the network bot. It takes the policy network trained in step 5 to the real table of Phase 1.
 
-和表格 AI（holdem/agent.py 的 BlueprintBot）是同一套办法，共用 TreeBot：
+Same approach as the tabular AI (BlueprintBot in holdem/agent.py), sharing TreeBot:
 
-    1. 找位置       把这手牌的公开动作对应到下注树上（对手的加注按“加了底池几成”换算成最接近的尺寸）
-    2. 要概率       这一步不同，见下
-    3. 变回筹码     满池、全下按真实的底池算，夹在合法范围里
-    对不上时        走出了下注树，就用保守的简单规则（免费就过牌，牌力够才跟注）
+    1. Locate           map this hand's public actions onto the betting tree (an opponent's raise is converted by "what fraction of the pot was added" to the nearest size)
+    2. Get probabilities   this step differs, see below
+    3. Back to chips    pot and all-in use the real pot, clamped to the legal range
+    When it doesn't fit   off the betting tree, a cautious simple rule is used (check when free, call only with enough hand strength)
 
-第 2 步的区别：
+How step 2 differs:
 
-    表格 AI   翻牌后先现算牌力（1～3 毫秒），查是第几档，再去表里查；表里没有这个决策点就答不上来。
-    网络      把看得到的牌原样写进决策点（"AsKd7h6h2c:pc/xp"），问网络；不用算牌力，什么牌都答得上来。
+    Tabular AI   postflop it first computes hand strength (1-3 ms), finds the bucket, then looks up the table; if the table lacks this infoset it has no answer.
+    Network      the visible cards are written into the infoset as is ("AsKd7h6h2c:pc/xp") and the network is asked; no hand strength needed, and it answers for any cards.
 
-随代码带一份模型（data/policy.pt，p/3，第 5 步练了 16 分钟的那份），所以不用自己训练也能打：
+A model ships with the code (data/policy.pt, p/3, the one trained for 16 minutes in step 5), so it can play without training your own:
 
-    uv run --group ml deep arena                 # 网络 对 三种规则机器人和表格 AI，各 2 万手牌（每手打两遍）
-    uv run --group ml deep arena --vs random     # 换对手；--hero net:p3-deep 用自己训练的 data/models/p3-deep/
-    uv run --group ml deep play                  # 你自己和它单挑（就是 poker --bots n）
+    uv run --group ml deep arena                 # network vs three rule-based bots and the tabular AI, 20,000 hands each (each deal played twice)
+    uv run --group ml deep arena --vs random     # another opponent; --hero net:p3-deep uses your own data/models/p3-deep/
+    uv run --group ml deep play                  # play it heads-up yourself (that is poker --bots n)
 """
 
 from __future__ import annotations
@@ -31,12 +31,12 @@ from ..game import View
 from .hunl import NetPlayer, raw_cards
 from .train import load_policy, tag
 
-SHIPPED = Path(__file__).parents[1] / "data" / "policy.pt"   # 随代码带的一份（p/3，训练 16 分钟）
-_LOADED: dict = {}                                            # 每个进程里模型文件只读一次
+SHIPPED = Path(__file__).parents[1] / "data" / "policy.pt"   # the one shipped with the code (p/3, trained 16 minutes)
+_LOADED: dict = {}                                            # each model file is read only once per process
 
 
 def policy_path(name: str | None = None) -> Path:
-    """找模型文件：没给名字用随代码带的那份；给了名字就找自己训练的 data/models/<名字>/policy.pt。"""
+    """Find the model file: with no name, the shipped one; with a name, your own data/models/<name>/policy.pt."""
     if name:
         from .strength import default_dir as models
         return models() / name / "policy.pt"
@@ -55,8 +55,8 @@ class NetBot(TreeBot):
         path = Path(path) if path else SHIPPED
         if path not in _LOADED:
             if not path.exists():
-                raise FileNotFoundError(f"没有模型文件：{path}。先训练：deep train 分钟数")
-            torch.set_num_threads(1)   # 网络小，一次只问一个决策点：多线程反而慢，多进程对打时还会互相抢
+                raise FileNotFoundError(f"No model file: {path}. Train first: deep train MINUTES")
+            torch.set_num_threads(1)   # small network, one infoset per ask: threads only slow it down, and processes in a match would fight over cores
             _LOADED[path] = load_policy(path)[1]
         return cls(_LOADED[path], seed)
 

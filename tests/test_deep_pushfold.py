@@ -1,4 +1,4 @@
-"""第四阶段第 3 步：全下或弃牌，网络直接看两张真牌。没装 PyTorch 时自动跳过。"""
+"""Phase 4, step 3: push/fold, the network reads the two real cards. Skipped automatically without PyTorch."""
 
 import io
 import json
@@ -65,7 +65,7 @@ def test_infoset_hides_the_other_hand(P):
 
 @pytest.mark.parametrize("stack", [5, 10])
 def test_yardstick_agrees_with_the_class_game(P, stack):
-    """打法不看花色时，真牌的量尺和第三阶段的可剥削度是同一个数。"""
+    """When the strategy ignores suits, the real-card yardstick and Phase 3's exploitability are the same number."""
     game = PushFold(stack)
     yard = P.Yardstick(game)
     solver = MCCFR(game, seed=1)
@@ -87,7 +87,7 @@ def test_yardstick_is_never_negative_and_punishes_suit_tricks(P):
     solver.run(100_000)
     push, call = P.expand({**uniform(game), **solver.average()})
     good = yard.exploitability(push, call)
-    spades = np.array([a & 3 == 0 or b & 3 == 0 for a, b in P.COMBOS])   # 手里有黑桃就乱来：一律弃牌
+    spades = np.array([a & 3 == 0 or b & 3 == 0 for a, b in P.COMBOS])   # play nonsense whenever holding a spade: always fold
     assert yard.exploitability(np.where(spades, 0.0, push), call) > good + 0.05
 
 
@@ -106,7 +106,7 @@ def test_class_view_of_a_raw_strategy(P):
     lopsided[aces[0]] = 0.0
     assert P.spread(lopsided)[CLASSES.index("AA")] == pytest.approx(push[aces[1]])
     assert P.by_class(lopsided, call)["AA:"]["p"] == pytest.approx(push[aces[1]] * 5 / 6)
-    # 没走到过的决策点按一半一半算
+    # infosets never reached count as fifty-fifty
     some = {"AsKd:": {"f": 0.2, "p": 0.8}}
     push, call = P.vectors(some)
     assert push[P.NAMES.index("AsKd")] == 0.8 and np.count_nonzero(push == 0.5) == 1325 and (call == 0.5).all()
@@ -126,26 +126,26 @@ def test_encoder_and_networks(P, model):
                       [card("Ah"), card("Kd"), 1.0]])
     out = net(x)
     assert out.shape == (4, 3)
-    assert torch.allclose(out[0], out[1])           # 哪张牌在前没关系
-    assert not torch.allclose(out[0], out[2])       # 座位不同，输出不同
-    assert not torch.allclose(out[0], out[3])       # 没人告诉它花色可以互换：一开始 A♠ 和 A♥ 是两回事
+    assert torch.allclose(out[0], out[1])           # which card comes first does not matter
+    assert not torch.allclose(out[0], out[2])       # different seat, different output
+    assert not torch.allclose(out[0], out[3])       # nobody told it suits are interchangeable: at first A♠ and A♥ are different things
     with pytest.raises(ValueError):
         P.CardEncoder("nope")
 
 
 def test_deep_cfr_learns_from_raw_cards(P):
-    """同一个 DeepCFR，没改：游戏的发法列不完也能练，学到的打法比乱打好得多，大牌全下、烂牌不跟。"""
+    """The same DeepCFR, unchanged: it trains even though the deals cannot be listed, learns far better than random play, pushes big hands and does not call with junk."""
     from holdem.deep.cfr import DeepCFR
     game = P.RawPushFold(10)
     yard = P.Yardstick(game)
     solver = DeepCFR(game, encoder=P.CardEncoder("cards"), traversals=1500, steps=150, seed=1)
     solver.run(6)
     push, call = P.vectors(solver.ask(solver.average_net(steps=600), P.SPOTS))
-    assert yard.exploitability(push, call) < 0.15       # 乱打是 0.499
+    assert yard.exploitability(push, call) < 0.15       # random play is 0.499
     learned = P.by_class(push, call)
     assert learned["AA:"]["p"] > 0.95 and learned["AA:p"]["c"] > 0.95
     assert learned["72o:p"]["c"] < 0.1 and learned["32o:p"]["c"] < 0.1
-    assert sum(P.spread(push)) / 169 < 0.25             # 同一类里不同花色的牌，打法已经相近
+    assert sum(P.spread(push)) / 169 < 0.25             # hands of one class differing in suits already play alike
 
 
 def test_cli_train_then_show(P, tmp_path):
@@ -155,7 +155,7 @@ def test_cli_train_then_show(P, tmp_path):
     cfr.main(["pushfold", "--train", "3", "--traversals", "300", "--steps", "30", "--seed", "1",
               "--strategy-file", str(path)], out=out)
     text = out.getvalue()
-    assert "网络直接看两张牌（cards）" in text and "真牌 2652 格" in text
+    assert "the network reads the two cards directly (cards)" in text and "Real cards, 2652 cells" in text
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["algo"] == "deep" and saved["model"] == "cards" and saved["stack"] == 10
     assert [row[2] for row in saved["history"]] == [300, 900] == [row[0] for row in saved["references"]]
@@ -165,12 +165,12 @@ def test_cli_train_then_show(P, tmp_path):
     out = io.StringIO()
     cfr.main(["pushfold", "--strategy-file", str(path)], out=out)
     text = out.getvalue()
-    assert "花色不重要" in text and "小盲全下" in text and "公开的答案" in text and "训练过程" in text
+    assert "suits don't matter" in text and "Small blind all-in" in text and "Published answer" in text and "Training history" in text
 
-    # 存的是 169 类的表，原来的小游戏命令行也能看
+    # what is saved is the 169-class table, so the original toy command line can show it too
     out = io.StringIO()
     toy_main(["pushfold", "--show", "--algo", "deep", "--strategy-file", str(path)], out=out)
-    assert "Deep CFR 训练 3 轮学到的策略" in out.getvalue()
+    assert "Strategy learned by Deep CFR in 3 iterations" in out.getvalue()
 
 
 def test_cli_needs_a_trained_strategy(P, tmp_path):

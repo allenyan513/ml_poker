@@ -1,4 +1,4 @@
-"""小游戏：规模小到能把整棵博弈树走完的扑克（Kuhn、以后的 Leduc）。
+"""Toy games: poker small enough to walk the whole game tree (Kuhn, later Leduc).
 
-CFR 先在这里学会、对上理论答案，再拿去放大到德州。
+CFR is learned here first and checked against the known answers, then scaled up to hold'em.
 """

@@ -1,21 +1,25 @@
-"""训练：在“下注抽象 + 牌的抽象”的缩小版德州上跑抽样 CFR，把学到的打法存成一张表（蓝图）。
+"""Training: run sampled CFR on the scaled-down hold'em with "betting abstraction + card abstraction", and save
+the learned strategy as a table (the blueprint).
 
-训练器就是 toy/mccfr.py，一行没改。这个文件管的是训练器外面的事：
+The trainer is toy/mccfr.py, not a line changed. This file handles what goes on around the trainer:
 
-- 按时间训练，训练到 15 秒、30 秒、1 分钟、2 分钟……（每次翻倍）各存一份当时的打法（快照）。
-- 每到一个快照同时存一份完整的训练现场（遗憾表），下次可以接着练。
-- 量尺。小游戏里用的可剥削度要把整棵树走遍，这里走不动，换一个办法：
-  把蓝图**固定住**，另外训练一个专门针对它的对手（Exploiter），看这个对手平均每手能赢多少。
-  蓝图越接近均衡，针对它的对手能赢的就越少。这个数是“至少能被赢这么多”：
-  针对者练得不够久时会低估，但每个快照都给针对者同样多的轮数，所以可以互相比。
+- Train by time, saving the strategy as it stands (a snapshot) at 15 s, 30 s, 1 min, 2 min, ... (doubling each time).
+- With every snapshot, also save the full training state (the regret table), so training can resume later.
+- The yardstick. The exploitability used in the toy games has to walk the whole tree, which is too big here,
+  so do it another way: **freeze** the blueprint, train a separate opponent built to beat it (Exploiter),
+  and see how much that opponent wins per hand on average. The closer the blueprint is to equilibrium, the less
+  its exploiter can win. This number means "can be beaten for at least this much": an exploiter that has not
+  trained long enough underestimates it, but every snapshot gives its exploiter the same number of iterations,
+  so they can be compared with each other.
 
-文件都在 data/blueprints/<方案>/ 下（不进 git）：
-strategy.json.gz 最新的打法，snapshots/ 历次快照，checkpoint.pkl 训练现场，curve.json 量出来的曲线。
+All files live under data/blueprints/<scheme>/ (not in git):
+strategy.json.gz the latest strategy, snapshots/ every snapshot, checkpoint.pkl the training state,
+curve.json the measured curve.
 
-    uv run blueprint                     # 看训练到哪了、学到的打法
-    uv run blueprint --train 16          # 再训练 16 分钟（有训练现场就接着练；--fresh 从头来）
-    uv run blueprint --curve             # 给每个快照训练一个针对它的对手，画训练曲线
-    uv run blueprint --sizes p --cap 3   # 换下注方案（-k 换档数），每个方案各存各的
+    uv run blueprint                     # how far training has got, and the learned strategy
+    uv run blueprint --train 16          # train 16 more minutes (resumes from the training state; --fresh starts over)
+    uv run blueprint --curve             # train an exploiter for every snapshot, draw the training curve
+    uv run blueprint --sizes p --cap 3   # another betting scheme (-k changes the buckets), each scheme saved separately
 """
 
 from __future__ import annotations
@@ -35,7 +39,7 @@ from .preflop import CLASSES
 from .toy.cfr import regret_matching
 from .toy.mccfr import MCCFR
 
-MARKS = tuple(15 * 2 ** i for i in range(20))  # 训练到第几秒存快照：15、30、60、120……
+MARKS = tuple(15 * 2 ** i for i in range(20))  # seconds of training at which to save a snapshot: 15, 30, 60, 120, ...
 
 
 def tag(rules: Rules, k: int) -> str:
@@ -46,10 +50,10 @@ def default_dir(rules: Rules, k: int) -> Path:
     return default_pool_path().parent / "blueprints" / tag(rules, k)
 
 
-# ---- 打法存成文件 ----
+# ---- saving the strategy to a file ----
 
 def pack(strategy: dict) -> dict:
-    """概率换成千分之几的整数，0 不存：文件小，读回来直接当权重用。"""
+    """Probabilities become whole numbers of permille, zeros are dropped: a small file, and usable as weights when read back."""
     out = {}
     for key, probs in strategy.items():
         row = {a: round(1000 * p) for a, p in probs.items()}
@@ -64,16 +68,17 @@ def save_strategy(path: Path, meta: dict, strategy: dict) -> None:
 
 
 def load_strategy(path: Path) -> tuple[dict, dict]:
-    """返回 (说明, 打法)。打法：决策点 -> {动作: 权重}，权重是千分之几。"""
+    """Returns (meta, strategy). Strategy: infoset -> {action: weight}, weights in permille."""
     with gzip.open(path, "rt", encoding="utf-8") as f:
         data = json.load(f)
     return data["meta"], data["strategy"]
 
 
-# ---- 训练 ----
+# ---- training ----
 
 def total_regret(solver: MCCFR) -> float:
-    """所有决策点上“最后悔的那个动作”的遗憾加起来，再除以轮数。训练在收敛的话它会往下走。"""
+    """The regret of the most-regretted action at every infoset, added up, then divided by the number of
+    iterations. It goes down if training is converging."""
     return sum(max(0.0, max(r.values())) for r in solver.regret.values()) / max(1, solver.iterations)
 
 
@@ -81,8 +86,8 @@ class Trainer:
     def __init__(self, game: Abstracted, folder: Path, seed: int = 1):
         self.game, self.folder = game, folder
         self.solver = MCCFR(game, seed=seed)
-        self.elapsed = 0.0  # 一共训练了多少秒（不算存盘的时间）
-        self.history: list[list] = []  # [轮数, 秒, 走到过的决策点, 遗憾]
+        self.elapsed = 0.0  # total seconds trained (time spent saving not counted)
+        self.history: list[list] = []  # [iterations, seconds, infosets reached, regret]
 
     def meta(self) -> dict:
         rules = self.game.rules
@@ -104,7 +109,7 @@ class Trainer:
         return True
 
     def snapshot(self) -> None:
-        """存一份现在的打法（快照 + 最新），再存训练现场。"""
+        """Save the current strategy (snapshot + latest), then the training state."""
         solver = self.solver
         self.history.append([solver.iterations, round(self.elapsed, 1), len(solver.regret),
                              round(total_regret(solver), 3)])
@@ -117,12 +122,12 @@ class Trainer:
                          "history": self.history}, f, protocol=pickle.HIGHEST_PROTOCOL)
 
     def train(self, seconds: float, say=None, marks=MARKS) -> None:
-        """再训练 seconds 秒。到了 marks 里的时间点存快照，结束时也存一次。"""
+        """Train for seconds more. Save a snapshot at each time in marks, and once more at the end."""
         solver = self.solver
         stop = self.elapsed + seconds
         pending = [m for m in marks if self.elapsed < m < stop] + [stop]
         if say:
-            say(f"  {'训练了':>8}{'轮数':>12}{'走到过的决策点':>14}{'遗憾':>10}")
+            say(f"  {'Trained':>10}{'Iterations':>14}{'Infosets reached':>19}{'Regret':>12}")
         for mark in pending:
             started = time.perf_counter()
             base = self.elapsed
@@ -136,13 +141,14 @@ class Trainer:
 
 
 def _clock(seconds: float) -> str:
-    return f"{seconds:.0f} 秒" if seconds < 90 else f"{seconds / 60:.0f} 分钟"
+    return f"{seconds:.0f} s" if seconds < 90 else f"{seconds / 60:.0f} min"
 
 
-# ---- 量尺：专门针对它的对手 ----
+# ---- the yardstick: an opponent built to beat it ----
 
 class Exploiter:
-    """针对一个固定打法 frozen 的对手。和抽样 CFR 只差一点：对手不学习，永远按 frozen 打。"""
+    """An opponent built to beat one fixed strategy, frozen. Differs from sampled CFR in one thing only:
+    the other side does not learn, it always plays frozen."""
 
     def __init__(self, game, frozen: dict, seed: int | None = None):
         self.game, self.frozen = game, frozen
@@ -154,7 +160,7 @@ class Exploiter:
         game, rng = self.game, self.rng
         root = game.root()
         for _ in range(iterations):
-            for me in (0, 1):  # 两个位置各练一次
+            for me in (0, 1):  # train once in each seat
                 self._walk(game.next(root, game.draw(root, rng)), me)
             self.iterations += 1
 
@@ -163,7 +169,7 @@ class Exploiter:
         if game.is_over(s):
             return game.payoff(s)[me]
         key = game.infoset(s)
-        if game.player(s) != me:  # 被针对的一方：按固定的打法抽一个动作
+        if game.player(s) != me:  # the exploited side: sample an action from the fixed strategy
             probs = self.frozen.get(key)
             if probs:
                 a = self.rng.choices(list(probs), weights=list(probs.values()))[0]
@@ -181,12 +187,13 @@ class Exploiter:
         return node
 
     def strategy(self) -> dict:
-        """练完以后的打法：每个决策点只做累计下来最不后悔的那个动作。"""
+        """The strategy after training: at each infoset, only the action with the highest accumulated regret."""
         return {key: {max(r, key=r.get): 1} for key, r in self.regret.items()}
 
 
 def duel(game, a: dict | None, b: dict | None, deals: int, rng: random.Random) -> tuple[float, float]:
-    """a 对 b。每手牌打两遍，两人换位置各坐一次，抵消牌运。返回 a 平均每手赢多少个大盲，和这个数的标准误差。"""
+    """a against b. Each deal is played twice with seats swapped, to cancel out card luck.
+    Returns how many bb a wins per hand on average, and the standard error of that number."""
     root = game.root()
     total = squares = 0.0
     for _ in range(deals):
@@ -199,7 +206,7 @@ def duel(game, a: dict | None, b: dict | None, deals: int, rng: random.Random) -
 
 
 def exploit(game, frozen: dict, iterations: int, deals: int, seed: int = 1) -> tuple[float, float]:
-    """训练一个针对 frozen 的对手，返回它平均每手赢多少个大盲（和标准误差）。"""
+    """Train an exploiter against frozen; return how many bb it wins per hand on average (and the standard error)."""
     rival = Exploiter(game, frozen, seed)
     rival.run(iterations)
     return duel(game, rival.strategy(), frozen, deals, random.Random(seed + 1))
@@ -208,7 +215,7 @@ def exploit(game, frozen: dict, iterations: int, deals: int, seed: int = 1) -> t
 def _curve_job(args) -> tuple[int, float, float, float]:
     sizes, cap, k, pool_path, path, iterations, deals, seed = args
     game = Abstracted(Rules(sizes=sizes, cap=cap), k, Pool.load(Path(pool_path)))
-    if path is None:  # 乱打的对手，当参照
+    if path is None:  # a random opponent, as a reference
         return 0, 0.0, *exploit(game, {}, iterations, deals, seed)
     meta, frozen = load_strategy(Path(path))
     return meta["iterations"], meta["seconds"], *exploit(game, frozen, iterations, deals, seed)
@@ -216,7 +223,7 @@ def _curve_job(args) -> tuple[int, float, float, float]:
 
 def curve(rules: Rules, k: int, folder: Path, pool_path: Path, iterations: int, deals: int,
           workers: int | None = None, say=None) -> list[list]:
-    """每个快照各训练一个针对它的对手（同样的轮数），结果存进 curve.json。"""
+    """Train one exploiter per snapshot (same number of iterations each); results go into curve.json."""
     paths = [None] + sorted((folder / "snapshots").glob("*.json.gz"))
     jobs = [(rules.sizes, rules.cap, k, str(pool_path), p and str(p), iterations, deals, 1) for p in paths]
     if workers == 1:
@@ -233,7 +240,7 @@ def curve(rules: Rules, k: int, folder: Path, pool_path: Path, iterations: int, 
     return rows
 
 
-# ---- 给人看的 ----
+# ---- for people to read ----
 
 def show_curve(folder: Path, say) -> None:
     path = folder / "curve.json"
@@ -241,20 +248,21 @@ def show_curve(folder: Path, say) -> None:
         return
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
-    say(f"训练曲线：把每个快照固定住，训练一个专门针对它的对手（{data['iterations']:,} 轮），"
-        f"再打 {2 * data['deals']:,} 手，看对手每手赢多少个大盲。越少越好。")
+    say(f"Training curve: freeze each snapshot, train an exploiter against it ({data['iterations']:,} iterations), "
+        f"then play {2 * data['deals']:,} hands and see how many bb per hand the exploiter wins. Less is better.")
     say()
-    say(f"  {'蓝图训练了':<12}{'轮数':>12}{'被针对时每手输':>14}")
+    say(f"  {'Blueprint trained':<20}{'Iterations':>14}{'Exploited for':>16}")
     top = max(row[2] for row in data["rows"])
     for n, secs, gain, se in data["rows"]:
-        label = "没训练（乱打）" if n == 0 else _clock(secs)
+        label = "Untrained (random)" if n == 0 else _clock(secs)
         bar = "█" * max(0, round(40 * math.log10(max(gain, 0.01) / 0.01) / math.log10(max(top, 0.02) / 0.01)))
-        note = "（这个针对者找不到漏洞了）" if gain < 2 * se else ""
-        say(f"  {label:<14}{n:>14,}{gain:>10.2f} ±{se:.2f}  {bar}{note}")
+        note = " (this exploiter finds no leak any more)" if gain < 2 * se else ""
+        say(f"  {label:<20}{n:>14,}{gain:>10.2f} ±{se:.2f}  {bar}{note}")
     say()
-    say("  （横条是对数刻度：短一格大约是少 15%。± 是打牌的运气带来的误差。）")
-    say("  （这个数是“至少能被赢这么多”。到 0 附近说明练这么多轮的针对者已经量不出来，不等于没有漏洞；")
-    say("    想量得更细，用 --curve 给针对者更多轮数。）")
+    say("  (Bars are on a log scale: one cell shorter is about 15% less. ± is the error from card luck.)")
+    say("  (The number, in bb per hand, means \"can be beaten for at least this much\". Near 0 means an exploiter")
+    say("    trained for this many iterations can no longer measure it, not that there are no leaks;")
+    say("    to measure more finely, give the exploiter more iterations with --curve.)")
 
 
 def _share(strategy: dict, key: str, actions: str) -> float | None:
@@ -269,7 +277,7 @@ def _preflop_grid(strategy: dict, history: str, actions: str) -> list[list[float
     cells = [[0.0] * 13 for _ in range(13)]
     for name in CLASSES:
         hi, lo = ranks.index(name[0]), ranks.index(name[1])
-        r, c = (hi, lo) if name.endswith("s") or hi == lo else (lo, hi)  # 同花在右上，不同花在左下
+        r, c = (hi, lo) if name.endswith("s") or hi == lo else (lo, hi)  # suited in the upper right, offsuit in the lower left
         cells[r][c] = _share(strategy, f"{name}:{history}", actions) or 0.0
     return cells
 
@@ -279,24 +287,26 @@ def show(rules: Rules, k: int, folder: Path, say) -> None:
 
     path = folder / "strategy.json.gz"
     if not path.exists():
-        say(f"还没有训练过这个方案（{folder}）。先运行 blueprint --train 分钟数")
+        say(f"This scheme has not been trained yet ({folder}). Run blueprint --train MINUTES first")
         return
     meta, strategy = load_strategy(path)
-    say(f"蓝图：{describe_rules(rules)}；翻牌后每条街 {k} 档")
-    say(f"训练了 {_clock(meta['seconds'])}，{meta['iterations']:,} 轮；"
-        f"决策点 {meta['infosets']:,} 个，走到过 {meta['seen']:,} 个（{meta['seen'] / meta['infosets']:.0%}）")
+    say(f"Blueprint: {describe_rules(rules)}; {k} buckets per street after the flop")
+    say(f"Trained for {_clock(meta['seconds'])}, {meta['iterations']:,} iterations; "
+        f"{meta['infosets']:,} infosets, {meta['seen']:,} reached ({meta['seen'] / meta['infosets']:.0%})")
     say()
-    say(f"  {'训练了':>8}{'轮数':>12}{'走到过的决策点':>14}{'遗憾':>10}")
+    say(f"  {'Trained':>10}{'Iterations':>14}{'Infosets reached':>19}{'Regret':>12}")
     for n, secs, seen, regret in meta["history"]:
         say(f"  {_clock(secs):>10}{n:>14,}{seen:>12,} ({seen / meta['infosets']:>4.0%}){regret:>12,.1f}")
     say()
     show_curve(folder, say)
     raises = "".join(a for a in "thqpda" if a in rules.sizes or a == "a")
     say()
-    say("翻前，每格是这类牌做这个动作的频率（%），· 是从不。对角线是对子，右上同花，左下不同花。")
-    for history, actions, title in (("", raises, "小盲第一个动作：加注（含全下）"), ("", "f", "小盲第一个动作：弃牌"),
-                                    ("p", raises, "大盲面对小盲加注到 3 个大盲：再加注（含全下）"),
-                                    ("p", "f", "大盲面对小盲加注到 3 个大盲：弃牌")):
+    say("Preflop: each cell is how often this hand class takes the action (%), · is never. "
+        "Pairs on the diagonal, suited upper right, offsuit lower left.")
+    for history, actions, title in (("", raises, "Small blind's first action: raise (incl. all-in)"),
+                                    ("", "f", "Small blind's first action: fold"),
+                                    ("p", raises, "Big blind facing a small blind raise to 3 bb: re-raise (incl. all-in)"),
+                                    ("p", "f", "Big blind facing a small blind raise to 3 bb: fold")):
         if history and "p" not in rules.sizes:
             continue
         say()
@@ -304,13 +314,13 @@ def show(rules: Rules, k: int, folder: Path, say) -> None:
         _grid(say, _preflop_grid(strategy, history, actions))
     line = "pc/xx/xx/" if "p" in rules.sizes else "cx/xx/xx/"
     say()
-    say(f"河牌，动作串 {line}（翻牌、转牌都过牌），每档一行：")
-    say(f"  {'档':<5}{'大盲先行动：下注':<24}{'小盲面对最大的非全下下注：跟注或加注'}")
+    say(f"River, action string {line} (flop and turn checked through), one row per bucket:")
+    say(f"  {'Bucket':<7}{'BB acts first: bets':<24}{'SB facing the largest non-all-in bet: calls or raises'}")
     big = [a for a in "dpqht" if a in rules.sizes]
     for b in range(k):
         bet = _share(strategy, f"b{b}:{line}", raises)
         call = _share(strategy, f"b{b}:{line}{big[0]}", "c" + raises) if big else None
-        cells = [f"{'没走到' if v is None else f'{v:>4.0%}  ' + '█' * round(16 * v):<24}" for v in (bet, call)]
+        cells = [f"{'not reached' if v is None else f'{v:>4.0%}  ' + '█' * round(16 * v):<24}" for v in (bet, call)]
         say(f"  b{b:<6}{cells[0]}{cells[1]}")
 
 
@@ -319,18 +329,20 @@ def main(argv=None, out=None) -> None:
     import sys
 
     out = out or sys.stdout
-    parser = argparse.ArgumentParser(prog="blueprint", description="训练蓝图策略")
-    parser.add_argument("--sizes", default="hp", help="下注尺寸（默认 hp）")
-    parser.add_argument("--cap", type=int, default=3, help="每条街最多几次带尺寸的下注 / 加注（默认 3）")
-    parser.add_argument("-k", "--k", type=int, default=10, help="翻牌后每条街分几档（默认 10）")
-    parser.add_argument("--train", type=float, metavar="分钟", help="再训练这么多分钟")
-    parser.add_argument("--fresh", action="store_true", help="不接着上次的训练现场，从头来（会删掉这个方案已有的快照）")
-    parser.add_argument("--curve", type=int, nargs="?", const=200_000, metavar="轮数",
-                        help="给每个快照训练一个针对它的对手（默认各 20 万轮），画训练曲线")
-    parser.add_argument("--deals", type=int, default=100_000, help="量的时候打多少手牌（每手打两遍，默认 10 万）")
-    parser.add_argument("--pool", type=Path, help="牌池文件（默认 data/deal_pool.bin）")
-    parser.add_argument("--dir", type=Path, help="存在哪个目录（默认 data/blueprints/<方案>）")
-    parser.add_argument("--workers", type=int, help="量的时候用几个进程（默认有几个核用几个）")
+    parser = argparse.ArgumentParser(prog="blueprint", description="Train the blueprint strategy")
+    parser.add_argument("--sizes", default="hp", help="bet sizes (default hp)")
+    parser.add_argument("--cap", type=int, default=3, help="max sized bets / raises per street (default 3)")
+    parser.add_argument("-k", "--k", type=int, default=10, help="buckets per street after the flop (default 10)")
+    parser.add_argument("--train", type=float, metavar="MINUTES", help="train this many more minutes")
+    parser.add_argument("--fresh", action="store_true", help="do not resume the last training state, start over "
+                                                             "(deletes this scheme's existing snapshots)")
+    parser.add_argument("--curve", type=int, nargs="?", const=200_000, metavar="ITERATIONS",
+                        help="train an exploiter for every snapshot (default 200,000 iterations each), "
+                             "draw the training curve")
+    parser.add_argument("--deals", type=int, default=100_000, help="deals to play when measuring (each played twice, default 100,000)")
+    parser.add_argument("--pool", type=Path, help="deal pool file (default data/deal_pool.bin)")
+    parser.add_argument("--dir", type=Path, help="directory to save in (default data/blueprints/<scheme>)")
+    parser.add_argument("--workers", type=int, help="processes to use when measuring (default: one per core)")
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args(argv)
 
@@ -347,7 +359,7 @@ def main(argv=None, out=None) -> None:
         show(rules, args.k, folder, say)
         return
     if not pool_path.exists():
-        parser.error(f"没有牌池（{pool_path}）。先运行 buckets --build")
+        parser.error(f"No deal pool ({pool_path}). Run buckets --build first")
     if args.train is not None:
         game = Abstracted(rules, args.k, Pool.load(pool_path))
         trainer = Trainer(game, folder, args.seed)
@@ -356,13 +368,14 @@ def main(argv=None, out=None) -> None:
                 old.unlink()
         resumed = not args.fresh and trainer.resume()
         say(f"{game.title}")
-        say(f"决策点 {game.infoset_count():,} 个。" + (f"接着上次的练（已经练了 {_clock(trainer.elapsed)}，"
-                                                   f"{trainer.solver.iterations:,} 轮）。" if resumed else "从头开始。"))
+        say(f"{game.infoset_count():,} infosets. " + (f"Resuming (already trained {_clock(trainer.elapsed)}, "
+                                                      f"{trainer.solver.iterations:,} iterations)." if resumed
+                                                      else "Starting from scratch."))
         trainer.train(60 * args.train, say)
-        say(f"存在 {folder}")
+        say(f"Saved to {folder}")
     if args.curve is not None:
         if not (folder / "snapshots").exists():
-            parser.error(f"还没有快照（{folder}）。先运行 blueprint --train 分钟数")
+            parser.error(f"No snapshots yet ({folder}). Run blueprint --train MINUTES first")
         curve(rules, args.k, folder, pool_path, args.curve, args.deals, args.workers, say)
 
 

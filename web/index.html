@@ -1,39 +1,39 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>德州扑克 · 无限注</title>
-<meta name="description" content="在浏览器里和机器人打无限注德州扑克：2 到 6 人桌，三种规则打法和一个自己练出来的 CFR 蓝图 AI，轮到你时给出赔率、胜率和建议。">
+<title>Texas Hold'em · No-Limit</title>
+<meta name="description" content="Play no-limit Texas hold'em against bots in your browser: tables of 2 to 6, three rule-based styles and a home-trained CFR Blueprint AI, with pot odds, equity and advice on your turn.">
 <link rel="canonical" href="https://poker.ligangyan.com/">
 <meta property="og:type" content="website">
-<meta property="og:title" content="德州扑克 · 无限注">
-<meta property="og:description" content="和机器人打无限注德州扑克，带赔率、胜率和建议。对手里有一个从零练出来的 CFR AI。">
+<meta property="og:title" content="Texas Hold'em · No-Limit">
+<meta property="og:description" content="Play no-limit Texas hold'em against bots, with pot odds, equity and advice. One of the opponents is a CFR AI trained from scratch.">
 <meta property="og:url" content="https://poker.ligangyan.com/">
 <meta name="theme-color" content="#faf8f3" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#141311" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2323604a'/%3E%3Ctext x='16' y='24' font-size='22' text-anchor='middle' fill='%23fffdf8'%3E%E2%99%A0%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
-<!-- 提前开始下载 Python 运行时（十来兆的 wasm），不等脚本执行到那儿 -->
+<!-- Start downloading the Python runtime early (a wasm of ten-odd MB) instead of waiting for the script to get there -->
 <link rel="preload" href="https://cdn.jsdelivr.net/pyodide/v314.0.7/full/pyodide.asm.wasm" as="fetch" crossorigin>
 <link rel="modulepreload" href="main.js">
 </head>
 <body>
 <header class="bar">
-  <h1>德州扑克 <small>无限注</small></h1>
+  <h1>Texas Hold'em <small>no-limit</small></h1>
   <p class="meta" id="meta"></p>
   <nav class="tools">
-    <label class="speed">节奏
+    <label class="speed">Pace
       <select id="speed">
-        <option value="1.7">慢</option>
-        <option value="1" selected>正常</option>
-        <option value="0.35">快</option>
+        <option value="1.7">Slow</option>
+        <option value="1" selected>Normal</option>
+        <option value="0.35">Fast</option>
       </select>
     </label>
-    <button type="button" class="btn small toggle" id="btn-sound" aria-pressed="true" title="行动、发牌、收筹码的音效">声音</button>
-    <button type="button" class="btn small toggle" id="btn-auto" aria-pressed="true" title="一手打完，等一小会儿自动发下一手">自动发牌</button>
-    <button type="button" class="btn small" id="btn-restart">重来</button>
-    <button type="button" class="btn small" id="btn-end">结束</button>
+    <button type="button" class="btn small toggle" id="btn-sound" aria-pressed="true" title="Sound effects for actions, dealing and collecting chips">Sound</button>
+    <button type="button" class="btn small toggle" id="btn-auto" aria-pressed="true" title="When a hand ends, wait a moment and deal the next one automatically">Auto-deal</button>
+    <button type="button" class="btn small" id="btn-restart">Restart</button>
+    <button type="button" class="btn small" id="btn-end">End</button>
   </nav>
 </header>
 
@@ -56,24 +56,24 @@
         <p class="status" id="status" aria-live="polite"></p>
         <p class="brief" id="hint-brief"></p>
       </div>
-      <!-- 上面一行选数额，下面一行是这次能做的动作：不能做的按钮直接不出现 -->
+      <!-- The top row picks the amount, the bottom row holds the actions available now: buttons you cannot use simply do not appear -->
       <div class="actions" id="actions" hidden>
         <div class="raise" id="raise">
           <div class="presets" id="presets"></div>
-          <input type="range" id="raise-range" aria-label="加注到多少">
-          <input type="number" id="raise-num" inputmode="numeric" aria-label="加注到多少">
+          <input type="range" id="raise-range" aria-label="Amount to raise to">
+          <input type="number" id="raise-num" inputmode="numeric" aria-label="Amount to raise to">
         </div>
         <div class="buttons">
-          <button type="button" class="btn" id="btn-fold">弃牌<kbd>F</kbd></button>
-          <button type="button" class="btn" id="btn-call">过牌</button>
-          <button type="button" class="btn primary" id="btn-raise">加注</button>
+          <button type="button" class="btn" id="btn-fold">Fold<kbd>F</kbd></button>
+          <button type="button" class="btn" id="btn-call">Check</button>
+          <button type="button" class="btn primary" id="btn-raise">Raise</button>
         </div>
       </div>
-      <button type="button" class="btn primary" id="btn-next" hidden>下一手<kbd>空格</kbd></button>
+      <button type="button" class="btn primary" id="btn-next" hidden>Next hand<kbd>Space</kbd></button>
       <div class="over" id="over" hidden>
-        <button type="button" class="btn" id="btn-stats">看战绩</button>
-        <button type="button" class="btn" id="btn-setup">换对手</button>
-        <button type="button" class="btn primary" id="btn-again">再来一局</button>
+        <button type="button" class="btn" id="btn-stats">Results</button>
+        <button type="button" class="btn" id="btn-setup">Change opponents</button>
+        <button type="button" class="btn primary" id="btn-again">Play again</button>
       </div>
     </div>
   </section>
@@ -81,54 +81,54 @@
   <aside class="side">
     <section class="panel" id="hint-panel">
       <header>
-        <h2>提示</h2>
-        <button type="button" class="btn small" id="btn-hint" aria-pressed="true">关掉</button>
+        <h2>Hint</h2>
+        <button type="button" class="btn small" id="btn-hint" aria-pressed="true">Turn off</button>
       </header>
       <div id="hint"></div>
     </section>
     <section class="panel" id="log-panel">
-      <header><h2>本手记录</h2></header>
+      <header><h2>Hand log</h2></header>
       <ol id="log"></ol>
     </section>
-    <p class="keys">快捷键：<kbd>F</kbd> 弃牌 · <kbd>C</kbd> 过牌 / 跟注 · <kbd>R</kbd> 按现在的数额下注 / 加注 ·
-      <kbd>M</kbd> <kbd>H</kbd> <kbd>P</kbd> <kbd>A</kbd> 把数额调到最小 / 半池 / 满池 / 全下 · <kbd>空格</kbd> 马上发下一手 · <kbd>T</kbd> 开关提示</p>
-    <p class="credit">规则、机器人和 AI 都是从零写的 Python，就在你的浏览器里跑 · <a href="https://ligangyan.com/zh/">颜力刚</a></p>
+    <p class="keys">Shortcuts: <kbd>F</kbd> fold · <kbd>C</kbd> check / call · <kbd>R</kbd> bet / raise the current amount ·
+      <kbd>M</kbd> <kbd>H</kbd> <kbd>P</kbd> <kbd>A</kbd> set the amount to min / half pot / pot / all-in · <kbd>Space</kbd> deal the next hand now · <kbd>T</kbd> toggle the hint</p>
+    <p class="credit">The rules, the bots and the AI are Python written from scratch, running right in your browser · <a href="https://ligangyan.com/">Ligang Yan</a></p>
   </aside>
 </main>
 
 <div class="overlay" id="setup" hidden>
   <form class="sheet" id="setup-form">
-    <h2>新的一局</h2>
+    <h2>New game</h2>
     <fieldset>
-      <legend>对手</legend>
+      <legend>Opponents</legend>
       <div class="count">
-        <button type="button" class="btn small" id="bots-less" aria-label="少一个对手">−</button>
+        <button type="button" class="btn small" id="bots-less" aria-label="One opponent fewer">−</button>
         <output id="bots-count">1</output>
-        <button type="button" class="btn small" id="bots-more" aria-label="多一个对手">+</button>
+        <button type="button" class="btn small" id="bots-more" aria-label="One opponent more">+</button>
         <span class="muted" id="bots-note"></span>
       </div>
       <details id="bots-detail">
-        <summary>自己挑每个对手的风格</summary>
+        <summary>Pick each opponent's style yourself</summary>
         <div id="bots"></div>
       </details>
     </fieldset>
     <fieldset>
-      <legend>起始筹码</legend>
+      <legend>Starting stack</legend>
       <div class="choices" id="stack-choices"></div>
     </fieldset>
     <fieldset>
-      <legend>盲注</legend>
+      <legend>Blinds</legend>
       <div class="choices" id="blind-choices"></div>
     </fieldset>
     <fieldset>
-      <legend>规则</legend>
-      <label class="check"><input type="checkbox" id="rebuy"><span>输光了可以再买入一手
-        <small>你和机器人都算，买入记进战绩。不勾的话，你输光或者把所有人赢光，这一局就结束。</small></span></label>
+      <legend>Rules</legend>
+      <label class="check"><input type="checkbox" id="rebuy"><span>Rebuy when out of chips
+        <small>Applies to you and the bots; buy-ins count in the results. If unticked, the game ends when you run out of chips or win everyone else's.</small></span></label>
     </fieldset>
     <p class="status error" id="setup-error"></p>
     <div class="row">
-      <button type="button" class="btn" id="setup-cancel">取消</button>
-      <button type="submit" class="btn primary">开始</button>
+      <button type="button" class="btn" id="setup-cancel">Cancel</button>
+      <button type="submit" class="btn primary">Start</button>
     </div>
   </form>
 </div>
@@ -138,14 +138,14 @@
     <h2 id="summary-title"></h2>
     <div id="summary-body"></div>
     <div class="row">
-      <button type="button" class="btn" id="summary-close">看牌桌</button>
-      <button type="button" class="btn" id="summary-setup">换对手</button>
-      <button type="button" class="btn primary" id="summary-again">再来一局</button>
+      <button type="button" class="btn" id="summary-close">View table</button>
+      <button type="button" class="btn" id="summary-setup">Change opponents</button>
+      <button type="button" class="btn primary" id="summary-again">Play again</button>
     </div>
   </div>
 </div>
 
-<div id="loading"><div><b>德州扑克</b><span id="loading-text">正在加载…</span></div></div>
+<div id="loading"><div><b>Texas Hold'em</b><span id="loading-text">Loading…</span></div></div>
 
 <script src="https://cdn.jsdelivr.net/pyodide/v314.0.7/full/pyodide.js"></script>
 <script type="module" src="main.js"></script>

@@ -1,5 +1,5 @@
-"""第四阶段第 6 步：网络机器人。真牌桌上的局面变成网络认识的决策点（和训练时一模一样）；
-网络给的概率变成合法的筹码数；看不到不该看的牌；能进对打场和命令行。没装 PyTorch 时自动跳过。"""
+"""Phase 4, step 6: the network bot. A spot at the real table becomes the infoset the network knows (exactly as in training);
+the network's probabilities become legal chip amounts; it cannot see cards it should not; it works in the arena and on the command line. Skipped automatically without PyTorch."""
 
 import io
 import random
@@ -21,7 +21,7 @@ def A():
 
 
 class Fixed:
-    """假的网络：不管什么决策点，都把全部概率放在 want 里第一个能做的动作上；记下被问过什么。"""
+    """A fake network: whatever the infoset, it puts all probability on the first legal action in want; records what it was asked."""
 
     def __init__(self, rules, *want):
         from holdem.deep.hunl import StateEncoder
@@ -43,7 +43,7 @@ def table(*actions, button=0, mine="Qs Jd", theirs="7c 4h", board="Qh 8c 3d 2s 2
 
 
 def test_key_on_the_real_table_equals_the_training_key(A):
-    """训练用的游戏里走一手，同一手牌在真引擎上重放：每个决策点，机器人拼出来的名字和训练时的一样。"""
+    """Play a hand in the training game, replay the same hand on the real engine: at every infoset, the name the bot builds equals the training one."""
     from holdem.deep.hunl import raw_game
     rules = Rules(sizes="p", cap=3)
     game, rng = raw_game(rules), random.Random(5)
@@ -52,7 +52,7 @@ def test_key_on_the_real_table_equals_the_training_key(A):
     for _ in range(200):
         s = game.next(game.root(), game.draw(game.root(), rng))
         deal = s[0]
-        real = Game(["小盲", "大盲"], button=0)
+        real = Game(["small blind", "big blind"], button=0)
         real.start_hand(holes={0: list(deal[0:2]), 1: list(deal[2:4])}, board=list(deal[4:9]))
         while not game.is_over(s):
             seat = s[1].player
@@ -69,13 +69,13 @@ def test_key_on_the_real_table_equals_the_training_key(A):
 
 def test_act_asks_the_network_and_turns_the_answer_into_chips(A):
     rules = Rules(sizes="p", cap=3)
-    view = table(RAISE(6), CALL, CHECK, button=0).view(0)          # 翻牌，底池 12，对手过牌，轮到我们
+    view = table(RAISE(6), CALL, CHECK, button=0).view(0)          # flop, pot 12, opponent checked, our turn
     net = Fixed(rules, "p")
-    assert A.NetBot(net).act(view) == RAISE(12)                    # 满池
-    assert net.asked == [("QsJdQh8c3d:pc/x", ("x", "p", "a"))]     # 底牌大的在前，只有看得到的 3 张公共牌
+    assert A.NetBot(net).act(view) == RAISE(12)                    # pot-sized
+    assert net.asked == [("QsJdQh8c3d:pc/x", ("x", "p", "a"))]     # higher hole card first, only the 3 visible board cards
     assert A.NetBot(Fixed(rules, "a")).act(view) == RAISE(194)
     assert A.NetBot(Fixed(rules, "x")).act(view) == CHECK
-    facing = table(RAISE(200), button=1).view(0)                   # 对手全下
+    facing = table(RAISE(200), button=1).view(0)                   # opponent is all-in
     net = Fixed(rules, "f", "c")
     assert A.NetBot(net).act(facing) == FOLD and net.asked == [("QsJd:a", ("f", "c"))]
 
@@ -93,13 +93,13 @@ def test_mixed_answers_are_sampled(A):
 def test_off_tree_falls_back_without_asking(A):
     net = Fixed(Rules(sizes="p", cap=3), "c")
     bot = A.NetBot(net)
-    g = table(RAISE(4), RAISE(6), RAISE(8), RAISE(10), CALL, CHECK, button=0)   # 一条街加注 4 次：超过上限
+    g = table(RAISE(4), RAISE(6), RAISE(8), RAISE(10), CALL, CHECK, button=0)   # 4 raises on one street: over the cap
     assert bot.locate(g.view(0)) is None and bot.act(g.view(0)) == CHECK
     assert bot.counts == {"decisions": 1, "off_tree": 1, "unseen": 0} and net.asked == []
 
 
 def test_cannot_see_hidden_cards(A):
-    """对手的底牌和还没发的牌换掉以后，决定必须一模一样。"""
+    """With the opponent's hole cards and the undealt cards swapped out, the decision must be exactly the same."""
     def spot(their_hole, future):
         g = Game(["bot", "them"], button=0)
         g.start_hand(holes={0: cards("Qs Jd"), 1: cards(their_hole)}, board=cards("Qh 8c 3d " + future))
@@ -127,19 +127,19 @@ def test_shipped_model_plays_legal_poker(A):
         A.NetBot.load("/nonexistent/policy.pt")
     ai = A.NetBot.load(seed=1)
     assert (ai.rules.sizes, ai.rules.cap, ai.name) == ("p", 3, "p3-deep")
-    assert A.NetBot.load(seed=2).player is ai.player                # 模型文件每个进程只读一次
-    for hand in range(150):                                        # 对规则机器人和乱打的：引擎不报错、筹码守恒
+    assert A.NetBot.load(seed=2).player is ai.player                # the model file is read only once per process
+    for hand in range(150):                                        # vs rule-based bots and random play: no engine errors, chips conserved
         other = (Bot("l", seed=hand), Bot("t", seed=hand), RandomBot(seed=hand))[hand % 3]
         g = Game(["bot", "them"], button=hand % 2)
         g.start_hand(holes=None)
         while not g.hand_over:
             g.apply((ai if g.to_act == 0 else other).act(g.view(g.to_act)))
         assert sum(g.result.deltas) == 0
-    assert ai.counts["decisions"] > 150 and ai.counts["unseen"] == 0   # 网络什么牌都答得上来
+    assert ai.counts["decisions"] > 150 and ai.counts["unseen"] == 0   # the network has an answer for any cards
 
 
 def test_shipped_model_answers_like_the_abstract_player(A):
-    """同一个决策点：机器人在真牌桌上得到的概率，就是训练那边 NetPlayer 给的概率。"""
+    """Same infoset: the probabilities the bot gets at the real table are the ones NetPlayer gives on the training side."""
     ai = A.NetBot.load(seed=1)
     view = table(RAISE(6), CALL, CHECK, button=0).view(0)
     probs = ai.probs(view, ai.locate(view))
@@ -150,12 +150,12 @@ def test_shipped_model_answers_like_the_abstract_player(A):
 def test_arena_knows_the_network(A):
     from holdem.arena import label, make_bot, match
     assert isinstance(make_bot("net", 1), A.NetBot)
-    assert (label("net"), label("net:p3-deep")) == ("网络", "网络（p3-deep）")
+    assert (label("net"), label("net:p3-deep")) == ("Network", "Network (p3-deep)")
     with pytest.raises(FileNotFoundError):
         make_bot("net:no-such-model", 1)
     r = match("net", "random", 1500, seed=1, workers=1)
-    assert r == match("net", "random", 1500, seed=1, workers=1)     # 结果可复现
-    assert r["mean"] > 2 * r["se"] and r["mean"] > 0.5              # 在真引擎上赢乱打的，而且不是运气
+    assert r == match("net", "random", 1500, seed=1, workers=1)     # the result is reproducible
+    assert r["mean"] > 2 * r["se"] and r["mean"] > 0.5              # beats random play on the real engine, and not by luck
     c = r["counts"]
     assert c["decisions"] > 3000 and c["unseen"] == 0 and c["off_tree"] < 0.1 * c["decisions"]
 
@@ -166,10 +166,10 @@ def test_cli(A, monkeypatch):
     out = io.StringIO()
     main(["arena", "--vs", "random,bp", "--deals", "30", "--workers", "1"], out)
     text = out.getvalue()
-    assert "网络 对 2 个对手" in text and "乱打" in text and "蓝图" in text and "走出了它认识的下注树" in text
+    assert "Network vs 2 opponents" in text and "Random" in text and "Blueprint" in text and "left the betting tree it knows" in text
     called = []
     monkeypatch.setattr(cli, "main", lambda argv, out=None: called.append(argv))
-    main(["play", "--seed", "6"], out)                              # deep play 就是 poker --bots n
+    main(["play", "--seed", "6"], out)                              # deep play is just poker --bots n
     assert called == [["--bots", "n", "--seed", "6"]]
 
 
@@ -188,8 +188,8 @@ def test_poker_cli_takes_the_network_as_an_opponent(A, tmp_path):
 
     main(["--bots", "n", "--seed", "6", "--fast", "--log-dir", str(tmp_path)], input_fn=fake_input, out=out)
     text = out.getvalue()
-    assert "新的一局：你 对 机器人（网络 AI）" in text and "机器人·网络 AI" in text and "这一局的战绩" in text
+    assert "New game: You vs Bot (Network AI)" in text and "Bot · Network AI" in text and "This game's results" in text
     records = [json.loads(line) for line in next(tmp_path.glob("*.jsonl")).read_text(encoding="utf-8").splitlines()]
     assert records[0]["players"] == ["human", "n"] and all(sum(r["deltas"]) == 0 for r in records)
     with pytest.raises(SystemExit):
-        main(["--bots", "tn"], input_fn=fake_input, out=io.StringIO())   # 网络 AI 只会单挑
+        main(["--bots", "tn"], input_fn=fake_input, out=io.StringIO())   # the Network AI only plays heads-up

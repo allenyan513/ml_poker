@@ -1,134 +1,163 @@
-# 德州扑克 · 网页牌桌
+# Texas hold'em · web table
 
-命令行那张牌桌（`pnpm poker`）的网页版：选对手开一局，发牌、盲注、机器人行动、分池都自动走；
-轮到你时只出现合法的按钮，旁边是赔率和提示。规则、机器人、提示用的是同一份 Python（`src/holdem/`），
-在浏览器里用 [Pyodide](https://pyodide.org) 直接跑，没有服务器逻辑。线上地址：<https://poker.ligangyan.com>。
+[中文](README.zh-CN.md)
 
-## 怎么跑
+The web version of the command-line table (`pnpm poker`): pick your opponents and start a game; dealing, blinds,
+bot actions and splitting pots all run by themselves. When it is your turn only the legal buttons appear, with pot odds
+and a hint next to them. Rules, bots and hints use the same Python (`src/holdem/`), run directly in the browser
+with [Pyodide](https://pyodide.org); there is no server logic. Live at <https://poker.ligangyan.com>.
 
-```bash
-pnpm poker:web        # 在仓库根目录；然后打开 http://localhost:8020
-```
-
-等价于 `uv run python -m web.server --port 8020`；Claude 的预览里是 launch 配置 `poker`。
-第一次打开要从 CDN 下载 Pyodide（约 10 MB，之后走浏览器缓存），所以需要联网。
-改完 Python 或页面文件，刷新页面就生效（服务器每次请求现打包，不缓存）。
-
-上线（纯静态，一个只放文件的 Cloudflare Worker，配置在 `apps/poker/wrangler.jsonc`）：
+## How to run
 
 ```bash
-pnpm deploy:poker     # 在仓库根目录：python -m web.build 生成 apps/poker/dist/，再 wrangler deploy
+pnpm poker:web        # in the repo root; then open http://localhost:8020
 ```
 
-`dist/`（不进 git）里是页面的四个文件加预先打好的 `holdem.zip`；本地服务器现打的包和它出自同一个 `package_zip()`。
-页面新加了文件要记进 `web/build.py` 的 `PAGE`（有测试核对页面引用的本地文件都在 `dist/` 里）。
+This is the same as `uv run python -m web.server --port 8020`; in Claude's preview it is the launch configuration `poker`.
+The first visit downloads Pyodide from a CDN (about 10 MB, served from the browser cache afterwards), so you need to be online.
+After editing the Python or the page files, refresh the page and the change is live (the server zips the code on every
+request and caches nothing).
 
-## 怎么玩
+Going live (purely static: a Cloudflare Worker that only serves files, configured in `wrangler.jsonc`):
 
-- **开局**：1~5 个对手。默认只选人数，风格随机抽、不告诉你，这一局结束（或你点了“结束”）才公布；
-  想指定就展开“自己挑每个对手的风格”：爱跟注 / 紧凶 / 松凶 / 乱打，蓝图 AI 只会单挑，所以只在一个对手时可选
-  （单挑时随机也可能抽到它）。
-  起始筹码 50 / 100 / 200 个大盲（默认 100），盲注 1/2、5/10、25/50（默认 1/2）。设置记在浏览器里，下次打开还在。
-- **再买入**（开局时的规则，默认允许）：输光的人下一手开始前重新拿一份起始筹码，你和机器人都算，没有人出局，
-  打到你点“结束”为止；你输光时牌局会停下来等你点“再买入”。买了几次记进战绩，输赢按一共买入多少算。
-  不允许的话和以前一样：输光的机器人不再发牌，你输光或赢光所有人这一局就结束。
-- **牌局自己走**：机器人每步停一下（顶栏“节奏”可调慢 / 正常 / 快）。一手打完等一小会儿自动发下一手
-  （没摊牌 2.4 秒，摊牌 4.2 秒，再乘以节奏；按钮上有进度条，点它或按空格马上发）；顶栏“自动发牌”可以关掉。
-- **声音**（顶栏可关）：发牌、翻牌、盲注、过牌、跟注、加注、弃牌、全下、轮到你、摊牌、收筹码、再买入各有一个音效。
-- **轮到你**：弃牌 / 过牌 / 跟注 / 下注或加注。数额一律是“加到多少”（你这条街的总投入），
-  用滑条、数字框或“最小 / 半池 / 满池 / 全下”来选；不合法的动作按钮不会出现。
-- **提示**（可关）：建议和理由、估算胜率和“至少需要多少胜率”、底池赔率、跟注期望、现在的牌型、下一张能改进的张数。
-  胜率是假设对手拿随机牌模拟的，对手下重注时会偏乐观。
-  **单挑时排在最前面的是蓝图 AI 的打法**：它坐在你这个位置，各个动作打几成（比如“加注到 6 53% / 跟注 45% / 弃牌 2%”），
-  点其中一行加注会把数额调过去。蓝图是按比例随机出牌的，所以这是一组比例而不是唯一的答案；按赔率算的那条建议退到第二行。
-  多人桌、或者这手牌走出了蓝图练过的范围时，只有按赔率算的建议，并说明原因。
-- **摊牌**：只亮没弃牌的人的牌；桌面中间和“本手记录”里写清每个池谁赢了多少。
-- **筹码跨手累计**。顶栏“重来”（同样的设置，筹码重置）和“结束”（看战绩）都要点两下确认。
-- **快捷键**：`F` 弃牌，`C` 过牌 / 跟注，`R` 按现在的数额下注 / 加注，`M` `H` `P` `A` 把数额调到最小 / 半池 / 满池 / 全下，
-  `空格` 马上发下一手，`T` 开关提示。
-
-## 怎么搭起来的
-
-```
-浏览器                                   Python（Pyodide 里，和命令行同一份）
-main.js ── JSON 字符串 ──▶ holdem/webapi.py: Session ──▶ game.py（引擎）
-   ▲                           │                     ├─▶ bots.py / agent.py（机器人只拿自己的 View）
-   └──── JSON 字符串 ──────────┘                     └─▶ odds.py（提示，只拿你的 View）
+```bash
+pnpm deploy:poker     # in the repo root: python -m web.build generates dist/, then wrangler deploy
 ```
 
-| 文件 | 干什么 |
+`dist/` (not in git) holds the page's four files plus a pre-built `holdem.zip`; the package the local server zips on the fly
+comes from the same `package_zip()`. A file newly added to the page must be listed in `PAGE` in `web/build.py` (a test checks
+that every local file the page refers to is in `dist/`).
+
+## How to play
+
+- **Starting a game**: 1 to 5 opponents. By default you only choose how many; their styles are drawn at random and kept
+  from you until the game is over (or you click "End"). To choose them, open "Pick each opponent's style yourself":
+  Calling station / Tight-aggressive / Loose-aggressive / Random. The Blueprint AI only plays heads-up, so it can only
+  be picked when there is one opponent (heads-up, the random draw may land on it too).
+  Starting stack 50 / 100 / 200 bb (default 100), blinds 1/2, 5/10, 25/50 (default 1/2). The settings are saved in
+  the browser and are still there next time.
+- **Rebuy** (a rule chosen when the game starts, allowed by default): a player who is out of chips gets a fresh starting
+  stack before the next hand. It applies to you and the bots, nobody goes out, and play goes on until you click "End";
+  when you run out, the game stops and waits for you to click "Rebuy". The number of buy-ins goes into the results, and
+  wins and losses are counted against everything you bought in.
+  Without it things work as before: a bot that is out of chips is no longer dealt in, and the game ends when you run out
+  or win everyone else's chips.
+- **The game runs by itself**: bots pause before each move ("Pace" in the top bar: slow / normal / fast). When a hand
+  ends, the next one is dealt after a short wait (2.4 s without a showdown, 4.2 s with one, times the pace; the button
+  shows a progress bar, click it or press Space to deal now). "Auto-deal" in the top bar turns this off.
+- **Sound** (can be turned off in the top bar): dealing, the flop, blinds, check, call, raise, fold, all-in, your turn,
+  showdown, collecting chips and rebuy each have their own sound effect.
+- **Your turn**: fold / check / call / bet or raise. The amount is always "raise to" (your total bet on this street);
+  choose it with the slider, the number box or "Min / Half pot / Pot / All-in". Buttons for illegal actions do not appear.
+- **Hint** (can be turned off): advice and the reason, estimated equity and "the least equity you need", pot odds, the
+  expected value of a call, your current hand category, and how many next cards would improve it.
+  Equity is simulated assuming opponents hold random cards, so it is optimistic when an opponent bets big.
+  **Heads-up, the Blueprint AI's strategy comes first**: with it sitting in your seat, the share of each action (for example
+  "Raise to 6 53% / Call 2 45% / Fold 2%"); clicking a raise row sets the amount to it. The blueprint picks its actions at
+  random in fixed proportions, so this is a set of shares rather than the one answer; the advice worked out from pot odds
+  moves to the second line. At a multi-player table, or when the hand has gone beyond what the blueprint trained on, there
+  is only the advice worked out from pot odds, with the reason given.
+- **Showdown**: only players who did not fold show their cards; the middle of the table and the "Hand log" spell out who
+  won how much from each pot.
+- **Chips carry over from hand to hand**. "Restart" (same settings, stacks reset) and "End" (see the results) in the top
+  bar both need a second click to confirm.
+- **Shortcuts**: `F` fold, `C` check / call, `R` bet / raise the current amount, `M` `H` `P` `A` set the amount to
+  min / half pot / pot / all-in, `Space` deal the next hand now, `T` toggle the hint.
+
+## How it is put together
+
+```
+Browser                                  Python (in Pyodide, same code as the command line)
+main.js ── JSON string ──▶ holdem/webapi.py: Session ──▶ game.py (engine)
+   ▲                           │                     ├─▶ bots.py / agent.py (a bot only gets its own View)
+   └──── JSON string ──────────┘                     └─▶ odds.py (hints, only gets your View)
+```
+
+| File | What it does |
 | --- | --- |
-| `src/holdem/webapi.py` | 适配层，唯一和页面打交道的 Python。只用标准库；打牌的规则全在引擎里，这里只多了一条牌桌规则：再买入。 |
-| `web/server.py` | 本地开发服务器：发 `web/` 下的静态文件；`/holdem.zip` 是现打包的 `src/holdem`（代码 + `data/` 里的蓝图和表）。没有牌局逻辑。 |
-| `web/main.js` | 启动 Pyodide、解包 `holdem.zip`、建一个 `Session`；把回复画出来，按节奏播放事件，把点击变成动作。 |
-| `web/sound.js` | 音效。没有音频文件：每个声音都是用 Web Audio 现场合成的（噪声 + 正弦波），`SOUNDS` 里一个名字一个函数，以后想换成录音只换这里。 |
-| `web/index.html` `web/style.css` | 页面骨架和样式。页面沿用站点的“编辑风”令牌（纸色底、衬线标题、朱砂色强调，值抄自 `src/styles/global.css`），牌桌是自己的一套（深绿毡面的长圆桌）。 |
-| `tests/test_webapi.py` `tests/test_web_server.py` | 适配层和打包的测试。 |
+| `src/holdem/webapi.py` | The adapter, the only Python that talks to the page. Standard library only; the rules of play are all in the engine, and this adds just one table rule: rebuy. |
+| `web/server.py` | Local development server: serves the static files under `web/`; `/holdem.zip` is `src/holdem` zipped on the fly (the code + the blueprint and tables in `data/`). No game logic. |
+| `web/main.js` | Starts Pyodide, unpacks `holdem.zip`, creates a `Session`; draws the replies, plays events at pace, turns clicks into actions. |
+| `web/sound.js` | Sound effects. No audio files: every sound is synthesised on the spot with Web Audio (noise + sine waves), one function per name in `SOUNDS`; to switch to recordings later, change only this. |
+| `web/index.html` `web/style.css` | Page skeleton and styles. The page keeps the site's "editorial" tokens (paper-coloured background, serif headings, vermilion accent, values copied from `src/styles/global.css`); the table has its own look (an oval table with dark green felt). |
+| `tests/test_webapi.py` `tests/test_web_server.py` | Tests for the adapter and the packaging. |
 
-### Session 的接口
+### The Session interface
 
-进出都是 JSON 字符串；做不了的请求返回 `{"ok": false, "error": "中文原因"}`，牌局状态不变。
+JSON strings in and out; a request that cannot be done returns `{"ok": false, "error": "the reason"}` and the game state stays unchanged.
 
-| 方法 | 作用 |
+| Method | What it does |
 | --- | --- |
-| `options()` | 能选哪些对手、默认设置。开局表单照它画。 |
-| `new_game(config)` | `{"bots": ["?", "t"], "stack": 200, "sb": 1, "bb": 2, "rebuy": true}`，开一局并发第一手。`?` 是随机风格（多人桌从 c / t / l 里抽，单挑再加 a）。 |
-| `step()` | 轮到机器人时让它走一步；轮到你或这手已经打完时什么都不做。 |
-| `act(action)` | 你的动作：`{"kind": "fold" \| "check" \| "call" \| "raise", "amount": 加到多少}`。 |
-| `hint()` | 轮到你时的提示（`odds.hint` 的结果）。多一项 `blueprint`：单挑时是 `{"mix": [{kind, amount, label, share}, …]}`，蓝图在这个局面各动作打几成（用的是蓝图机器人的 `locate` / `probs` / `realize`，几个抽象动作落到同一个真实动作时合并）；查不到时 `mix` 是 `null`，`why` 是 `table`（不是单挑）/ `off_tree` / `unseen`。 |
-| `next_hand()` | 发下一手；允许再买入时，先给输光的人补一份起始筹码（`rebuy` 事件）。 |
-| `end()` | 结束这一局：之后不能再行动，随机抽的对手风格到这时才出现在 `seats` 里。 |
-| `state()` | 现在的状态，不推进牌局。 |
+| `options()` | Which opponents can be picked, and the default settings. The setup form is drawn from it. |
+| `new_game(config)` | `{"bots": ["?", "t"], "stack": 200, "sb": 1, "bb": 2, "rebuy": true}`; starts a game and deals the first hand. `?` is a random style (drawn from c / t / l at multi-player tables, plus a when heads-up). |
+| `step()` | Lets the bot make one move when it is its turn; does nothing when it is your turn or the hand is over. |
+| `act(action)` | Your action: `{"kind": "fold" \| "check" \| "call" \| "raise", "amount": what to raise to}`. |
+| `hint()` | The hint when it is your turn (the result of `odds.hint`). One more item, `blueprint`: heads-up it is `{"mix": [{kind, amount, label, share}, …]}`, the share of each action the blueprint plays in this spot (using the blueprint bot's `locate` / `probs` / `realize`; abstract actions that land on the same real action are merged); when nothing can be looked up `mix` is `null` and `why` is `table` (not heads-up) / `off_tree` / `unseen`. |
+| `next_hand()` | Deals the next hand; with rebuy allowed, players who are out of chips first get a fresh starting stack (`rebuy` events). |
+| `end()` | Ends this game: no more actions after this, and only now do the mystery opponents' styles appear in `seats`. |
+| `state()` | The current state, without advancing the game. |
 
-推进牌局的方法都返回同一种回复：
+Every method that advances the game returns the same kind of reply:
 
-- `waiting`：页面下一步该干什么。`bot`（等一下再调 `step`）/ `you`（出按钮）/ `next_hand` / `game_over`。
-- `events`：这次调用里新发生的事（`hand` / `rebuy` / `blind` / `action` / `street` / `refund` / `showdown` / `win`）。
-  每个事件带一句中文 `text` 和一张 `table`：**这件事发生之后**的筹码、本轮投入、底池、公共牌、谁还在。
-  页面照着事件一条条播放，自己不算筹码。
-- `legal`：轮到你时能做什么，连同“最小 / 半池 / 满池 / 全下”各是多少。
-- `seats` `button` `hole` `result` `stats` `game_over` 等：座位、你的底牌、这手的结果、这一局的战绩。
-  `busted`：你输光了但还能再买入（页面这时不自动发牌）；`buyins`：每个座位再买入了几次。
+- `waiting`: what the page should do next. `bot` (wait a moment, then call `step`) / `you` (show the buttons) / `next_hand` / `game_over`.
+- `events`: what newly happened in this call (`hand` / `rebuy` / `blind` / `action` / `street` / `refund` / `showdown` / `win`).
+  Each event carries a one-line `text` and a `table`: the stacks, bets this round, pot, board and who is still in
+  **after this event**. The page plays the events one by one and never counts chips itself.
+- `legal`: what you can do when it is your turn, along with the amounts for "Min / Half pot / Pot / All-in".
+- `seats` `button` `hole` `result` `stats` `game_over` and so on: the seats, your hole cards, this hand's result, this game's results.
+  `busted`: you are out of chips but can still rebuy (the page does not auto-deal here); `buyins`: how many times each seat has rebought.
 
-停顿在页面这边：Python 一步一返回，`main.js` 的 `show(reply)` 播完事件后看 `waiting`，
-是 `bot` 就等 0.7 秒（乘以节奏）再调 `step()`。每开一局有一个编号，旧的一局里还没醒的停顿醒来发现编号对不上就退出，
-所以随时可以重来。
+The pauses live on the page side: Python returns after every step, and `show(reply)` in `main.js` plays the events and
+then looks at `waiting`; if it is `bot` it waits 0.7 s (times the pace) and calls `step()`. Every game has a number; a
+pause left sleeping from an old game wakes up, sees the number no longer matches and quits, so you can restart at any time.
 
-### 牌桌怎么排、怎么动（`main.js` + `style.css`）
+### How the table is laid out and animated (`main.js` + `style.css`)
 
-- **座位不出框**：`.table` 这个方框装下桌上所有东西，毡面比它小一圈。每个座位只有两个 0～1 的数（`--x` `--y`：在方框里从左到右、
-  从上到下的位置），样式表换算成 `left = x × (框宽 − 座位宽) + 座位宽 / 2`，所以 0 和 1 正好贴边、不会出去。
-  座位的高度是固定的（牌那一格留着位置），弃牌、亮牌都不会让它变高变矮。
-- **两套排法**：横屏按椭圆均匀排（`wideSpot`）；竖屏（宽度 ≤ 720px）公共牌几乎和桌面一样宽，所以对手排在它的上面和下面、
-  左右各一列（`tallSpot` 里的 `TALL` 表，2～6 人各一行）。两套坐标都写在座位上（`--x/--y` 和 `--px/--py`），用哪套由样式表的媒体查询决定。
-- **一屏放下**：牌桌的高度是 `clamp(最小, 100dvh − 顶栏和操作栏, 最大)`；手机上操作栏钉在屏幕底部（`position: sticky`），
-  轮到你时不用滚动。提示面板在窄屏上排到牌桌下面，操作栏里留一行“建议 · 胜率”。
-- **座位只建一次**：每局开始建好几块（牌、名牌、说的话、面前的注），之后 `put()` 只改内容变了的那块，
-  所以正在放的动画不会被下一次重画打断。
-- **动效**（Web Animations API）：发牌从桌子中间一张张飞到座位；公共牌翻开；下注从名牌滑到面前；一条街打完，面前的注飞进底池（`sweep`）；
-  赢家从底池收到一枚 `+N`，筹码数滚动过去；弃牌把牌扔向中间；摊牌时背面翻成正面；轮到谁名牌外面一圈在呼吸，机器人在想时是三个跳动的点。
-  动效只是好看：每个事件带的都是“发生之后”的牌桌，动画不参与任何计算；系统开了“减弱动态效果”就全部不放。
+- **Seats stay inside the box**: the `.table` box holds everything on the table, and the felt is a little smaller than it. Each
+  seat has just two numbers from 0 to 1 (`--x` `--y`: its position in the box, left to right and top to bottom), which the
+  stylesheet converts to `left = x × (box width − seat width) + seat width / 2`, so 0 and 1 sit exactly on the edge and never
+  go outside. A seat's height is fixed (the slot for cards is always reserved), so folding or showing cards does not make it
+  taller or shorter.
+- **Two layouts**: in landscape, seats are spread evenly on an ellipse (`wideSpot`); in portrait (width ≤ 720px) the board is
+  almost as wide as the table, so opponents go above and below it, one column on each side (the `TALL` table in `tallSpot`,
+  one row each for 2~6 players). Both sets of coordinates are written on the seat (`--x/--y` and `--px/--py`); the
+  stylesheet's media query decides which is used.
+- **Fits one screen**: the table's height is `clamp(min, 100dvh − top bar and action bar, max)`; on a phone the action bar is
+  pinned to the bottom of the screen (`position: sticky`), so there is no scrolling on your turn. On narrow screens the
+  hint panel goes below the table, and the action bar keeps one line of "advice · equity".
+- **Seats are built once**: at the start of each game a few pieces are built (cards, name plate, what was said, the bet in
+  front), and after that `put()` only changes the piece whose content changed, so a running animation is not cut off by
+  the next redraw.
+- **Animation** (Web Animations API): cards are dealt one by one from the middle of the table to the seats; board cards turn
+  over; a bet slides from the name plate to the front of the seat; when a street is over, the bets fly into the pot
+  (`sweep`); the winner receives a `+N` chip from the pot and the stack number rolls to its new value; folding tosses the
+  cards towards the middle; at showdown face-down cards flip face up; the name plate of whoever's turn it is has a
+  breathing ring, and a thinking bot shows three bouncing dots. Animation is only for looks: every event carries the table
+  "after it happened", and animation takes no part in any calculation; with the system's "Reduce motion" on, none of it plays.
 
-### 不变量（都有测试）
+### Invariants (all tested)
 
-1. **页面拿不到不该看的牌**：回复只从你这个座位的 `View` 和公开事件里取。别人的底牌只出现在摊牌事件之后，
-   弃掉的牌、没发的公共牌永远不出现。测试把整局的每个回复都翻一遍；`webapi.py` 的源码里也不许出现引擎存底牌、存牌堆的属性名。
-2. **提示只用你的 `View`**：`hint()` 传给 `odds.hint` 和蓝图的就是 `game.view(0)`；对手风格保密时，提示的回复里也找不到风格的名字。
-3. **筹码守恒**：每个事件带的 `table` 里，各人筹码 + 底池 = 起始筹码 ×（人数 + 再买入的总次数）；靠事件推出来的 `table` 和引擎里的真实状态逐项相等。
-4. **出错不改状态**：数额不对、没轮到你、JSON 不合法、设置不合法，都只返回原因。
-5. **随机对手的风格不提前泄露**：这一局结束前，回复里座位的 `key` 是 `?`、`style` 是空，任何文字里都找不到那几种风格的名字。
+1. **The page cannot get cards it should not see**: replies are built only from your seat's `View` and public events.
+   Other players' hole cards appear only after the showdown event; folded cards and undealt board cards never appear.
+   The tests go through every reply of whole games; the source of `webapi.py` is also not allowed to contain the names of
+   the attributes where the engine keeps hole cards and the deck.
+2. **Hints use only your `View`**: what `hint()` passes to `odds.hint` and to the blueprint is exactly `game.view(0)`; while the
+   opponent's style is secret, the style names cannot be found in the hint reply either.
+3. **Chips are conserved**: in the `table` on every event, all stacks + the pot = starting stack × (number of players + total number of rebuys); the `table` derived from events equals the real state in the engine, item by item.
+4. **Errors do not change state**: a wrong amount, acting out of turn, invalid JSON or invalid settings only return the reason.
+5. **A mystery opponent's style does not leak early**: until the game is over, the seat's `key` in replies is `?`, its `style` is empty, and none of the style names can be found in any text.
 
-`game.py` `odds.py` `bots.py` `agent.py` `cli.py` 一行没改；`webapi.py` 从 `cli.py` 借了几样现成的东西
-（`_make_bot`、动作的中文说法 `Table.action_text`、按底池比例算数额的 `Table.pot_size`），所以两边说的话、算的数一样。
+`game.py` `odds.py` `bots.py` `agent.py` `cli.py` were not changed by a single line; `webapi.py` borrows a few ready-made
+things from `cli.py` (`_make_bot`, the action wording `Table.action_text`, and `Table.pot_size`, which sizes a bet as a
+fraction of the pot), so both sides say the same words and compute the same numbers.
 
-## 已知的简化
+## Known simplifications
 
-- Python 跑在页面主线程上：实测提示（4000 次模拟，6 人桌）约 36 ms，机器人和蓝图 AI 每步几毫秒，够用，所以没上 Web Worker。
-- 牌局只在内存里：刷新页面这一局就没了；不像命令行那样把每手牌存成 jsonl。
-- 蓝图 AI 是按 100 个大盲训练的；筹码跨手累计以后深度会变，它照样能打，但不是它练过的局面。提示里的蓝图打法也一样：
-  筹码深度离 100 个大盲越远越不可靠，而且它只认识满池和全下两种加注、翻牌后只把牌力分成 10 档，是个参考，不是标准答案。
-- 音效是合成的，不是真的筹码和纸牌录音；没有人声报“跟注 / 加注”。
-- 再买入不限次数，机器人输光了总是会买。
-- 界面只有中文。手机上 6 人桌能放下，但座位小（名牌 90px 宽），屏幕高度不到 650px 左右时要滚一点才能看到全部按钮。
-- 动效没有自动测试（只在浏览器里看过、量过座位不出框不重叠）；筹码是一个数字标签，不是一摞筹码的图。
-- Pyodide 从 jsdelivr 的 CDN 加载，那边打不开页面就起不来。
+- Python runs on the page's main thread: measured, a hint (4000 simulations, 6-player table) takes about 36 ms, and bots and the Blueprint AI take a few milliseconds per move. That is enough, so there is no Web Worker.
+- The game lives only in memory: refresh the page and it is gone; unlike the command line, hands are not saved as jsonl.
+- The Blueprint AI was trained at 100 bb; once chips carry over between hands the stack depth changes. It still plays, but those are not the situations it trained on. The same goes for the blueprint's strategy in the hint: the further the stack depth is from 100 bb the less reliable it is, and it only knows two raise sizes (pot and all-in) and sorts hand strength after the flop into just 10 buckets. It is a reference, not the standard answer.
+- The sound effects are synthesised, not recordings of real chips and cards; no voice announces "call / raise".
+- Rebuys are unlimited, and a bot that is out of chips always rebuys.
+- The interface is English only. A 6-player table fits on a phone, but the seats are small (name plates 90px wide), and when the screen is under about 650px tall you have to scroll a little to see all the buttons.
+- The animations have no automated tests (they were only watched in a browser, with the seats measured to stay inside the box and not overlap); a bet is a number label, not a picture of a stack of chips.
+- Pyodide is loaded from the jsdelivr CDN; if that cannot be reached the page does not start.

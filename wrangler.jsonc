@@ -1,7 +1,7 @@
 {
-  "$schema": "../../node_modules/wrangler/config-schema.json",
-  // 德州扑克网页版：纯静态站点，没有 main。牌局逻辑是浏览器里 Pyodide 跑的同一份 Python（dist/holdem.zip）。
-  // 部署用 pnpm deploy:poker：先 python -m web.build 生成 dist/，再从仓库根目录 wrangler deploy -c 这个文件。
+  // The web version of the hold'em table: a purely static site, no main. The game logic is the same Python,
+  // run in the browser by Pyodide (dist/holdem.zip).
+  // Deploy with pnpm deploy:poker: python -m web.build writes dist/, then wrangler deploy -c wrangler.jsonc from the repo root.
   "name": "poker",
   "compatibility_date": "2026-09-15",
   "workers_dev": false,

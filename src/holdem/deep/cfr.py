@@ -1,33 +1,33 @@
-"""Deep CFR 的最小版：把遗憾表换成神经网络。先在 Kuhn、Leduc 上做，因为这两个游戏量得出可剥削度。
+"""A minimal Deep CFR: the regret table becomes a neural network. Kuhn and Leduc first, because exploitability can be measured there.
 
-和 toy/mccfr.py 比，抽样的走法一模一样（发牌抽一种、对手抽一个动作、自己每个动作都试），
-遗憾的算法也一模一样。变的只有“遗憾记在哪”：
+Compared with toy/mccfr.py, the sampling is exactly the same (sample one deal, sample one opponent action,
+try every action of your own), and so is the regret maths. The only thing that changes is where regrets are kept:
 
-    表格版：每个决策点一格，算出一份遗憾就加进去。决策点多到装不下（德州）就没法用。
-    网络版：算出的遗憾不进表，而是当成一个例子（决策点 -> 各动作的遗憾）丢进样本池；
-            每一轮结束，训练一个网络去拟合池子里的例子。下一轮要用遗憾时，问网络。
+    Table version: one cell per infoset; each computed regret is added to it. With too many infosets to store (hold'em) it stops working.
+    Network version: a computed regret does not go into a table; it becomes a sample (infoset -> regret of each action)
+            in a sample pool. After each iteration a network is trained to fit the pool. Next iteration asks the network for regrets.
 
-网络学到的是“这个决策点上，各动作的遗憾平均是多少”，正好是表里那个数除以轮数；
-而 regret matching 只看比例，所以效果一样。好处是网络能举一反三：没见过的决策点，
-只要和见过的相似，也能给出像样的遗憾。
+What the network learns is "the average regret of each action at this infoset", which is the table's number
+divided by the iteration count; regret matching only looks at ratios, so the result is the same. The gain is
+that a network generalises: for an infoset it has never seen, if it resembles ones it has seen, it still gives sensible regrets.
 
-最后要的是所有轮次的平均打法（和表格版一样）。办法相同：每一轮的打法也当成例子存进另一个池子，
-训练结束后再训练一个“打法网络”去拟合它。
+What we want in the end is the average strategy over all iterations (as in the table version). Same recipe:
+each iteration's strategy is also stored as samples in another pool, and after training a "policy network" is trained to fit it.
 
-和论文（Brown 等，2019）一致的地方：外部抽样、蓄水池样本池、例子按轮数加权（越靠后的轮次越重要）、
-遗憾网络每轮从头训练、都不后悔时出遗憾最大的动作。只依赖 toy/base.py 的接口。
+In line with the paper (Brown et al., 2019): external sampling, reservoir sample pools, samples weighted by iteration (later iterations count more),
+regret network trained from scratch every iteration, the highest-regret action when nothing is regretted. Depends only on the toy/base.py interface.
 
-后两条，加上“学习率逐步减小”，是实验里量出来必须要有的（数字见 README）。三件事对付的是同一个问题：
-网络给的遗憾有误差，而打法接近最优时，各动作的遗憾都在 0 附近，一点误差就会改变打法。
+The last two, plus a learning rate that shrinks step by step, were measured to be necessary (numbers in the README). All three tackle one problem:
+the network's regrets have errors, and near the optimum every action's regret is close to 0, so a tiny error changes the strategy.
 
-    uv run --group ml deep kuhn --train         # 训练并存下策略
-    uv run --group ml deep leduc --train 300    # 指定轮数
-    uv run --group ml deep leduc                # 看学到了什么，和表格版对照
-    uv run --group ml deep pushfold --train     # 第 3 步：全下或弃牌，网络直接看两张真牌（见 pushfold.py）
-    uv run --group ml deep holdem --speed       # 第 4 步：德州的决策点怎么交给网络、速度（见 hunl.py）
-    uv run --group ml deep train 16             # 第 5 步：在德州上正式训练 16 分钟（见 train.py）
-    uv run --group ml deep arena                # 第 6 步：网络上真牌桌，对规则机器人和表格 AI（见 agent.py）
-    uv run --group ml deep play                 # 第 6 步：你自己和网络单挑
+    uv run --group ml deep kuhn --train         # train and save the strategy
+    uv run --group ml deep leduc --train 300    # choose the number of iterations
+    uv run --group ml deep leduc                # see what it learned, next to the table version
+    uv run --group ml deep pushfold --train     # step 3: push/fold, the network reads the two real cards (see pushfold.py)
+    uv run --group ml deep holdem --speed       # step 4: how hold'em infosets are fed to the network, and speed (see hunl.py)
+    uv run --group ml deep train 16             # step 5: a proper 16-minute training run on hold'em (see train.py)
+    uv run --group ml deep arena                # step 6: the network at the real table, vs rule-based bots and the tabular AI (see agent.py)
+    uv run --group ml deep play                 # step 6: play the network heads-up yourself
 """
 
 from __future__ import annotations
@@ -42,22 +42,22 @@ from torch import nn
 from ..toy.base import CHANCE, Strategy, draw, infosets, sample
 
 
-SWEEP = 1000  # 攒着走时，一批最多几次抽样（再多只是更占内存）
+SWEEP = 1000  # at most this many traversals per batch when batching (more only uses more memory)
 
 
 class KeyEncoder:
-    """决策点的名字 -> 一行 0/1，给网络看。
+    """Infoset name -> one row of 0/1 for the network to read.
 
-    名字是“牌:动作串”，比如 Leduc 的 "KQ:bc/x"。按位置拆开：第 1 张牌是什么、第 2 张牌是什么、
-    第 1 个动作是什么……每个位置一组格子，是哪个字符就把哪一格写成 1。
-    两个决策点如果牌相同、或者前几个动作相同，它们的输入就有一部分相同。网络靠这个举一反三。
+    The name is "cards:actions", e.g. Leduc's "KQ:bc/x". Split it by position: what the 1st card is, what the
+    2nd card is, what the 1st action is... Each position has a group of cells; the cell for its character is set to 1.
+    Two infosets with the same cards, or the same first few actions, share part of their input. That is how the network generalises.
     """
 
     def __init__(self, game):
         sets = infosets(game)
         self.keys = sorted(sets)
-        self.actions = tuple(sorted({a for _, acts in sets.values() for a in acts}))  # 输出的每一格是哪个动作
-        self.slots: dict[tuple[int, int, str], int] = {}  # (牌还是动作, 第几位, 字符) -> 第几格
+        self.actions = tuple(sorted({a for _, acts in sets.values() for a in acts}))  # which action each output cell is
+        self.slots: dict[tuple[int, int, str], int] = {}  # (card or action, position, character) -> cell index
         for key in self.keys:
             for slot in self._parts(key):
                 self.slots.setdefault(slot, len(self.slots))
@@ -79,10 +79,10 @@ class KeyEncoder:
 
 
 class Memory:
-    """样本池。每个例子：输入的一行、每个动作的目标值、哪些动作能做、是第几轮产生的。
+    """Sample pool. Each sample: one input row, a target value per action, which actions are legal, and the iteration it came from.
 
-    装满以后，新例子随机顶掉一个旧的（蓄水池抽样）：不管总共见过多少例子，
-    池子里留下的始终是它们的一个公平抽样，早期和后期的轮次都有。
+    Once full, a new sample replaces a random old one (reservoir sampling): however many samples have been
+    seen in total, what stays in the pool is always a fair sample of them, from early and late iterations alike.
     """
 
     def __init__(self, capacity: int, width: int, actions: int, rng: random.Random):
@@ -90,8 +90,8 @@ class Memory:
         self.y = np.zeros((capacity, actions), dtype=np.float32)
         self.legal = np.zeros((capacity, actions), dtype=np.float32)
         self.t = np.zeros(capacity, dtype=np.float32)
-        self.size = 0  # 池子里现在有几个
-        self.seen = 0  # 一共见过几个
+        self.size = 0  # how many are in the pool now
+        self.seen = 0  # how many have been seen in total
         self.rng = rng
 
     def add(self, x, slots, values, t: int) -> None:
@@ -102,7 +102,7 @@ class Memory:
         else:
             i = self.rng.randrange(self.seen)
             if i >= len(self.t):
-                return  # 这个新例子没被抽中，不进池子
+                return  # this new sample was not picked; it does not enter the pool
             self.y[i] = 0.0
             self.legal[i] = 0.0
         self.x[i] = x
@@ -111,7 +111,7 @@ class Memory:
         self.t[i] = t
 
     def state(self) -> dict:
-        """存盘用：只存装了东西的那一段。"""
+        """For saving: only the filled part is stored."""
         n = self.size
         return {"x": self.x[:n].copy(), "y": self.y[:n].copy(), "legal": self.legal[:n].copy(),
                 "t": self.t[:n].copy(), "seen": self.seen}
@@ -123,18 +123,18 @@ class Memory:
 
 
 def network(inputs: int, outputs: int, width: int = 64) -> nn.Module:
-    """输入一个决策点，输出每个动作一个数。两层隐藏层。"""
+    """Takes an infoset, outputs one number per action. Two hidden layers."""
     return nn.Sequential(nn.Linear(inputs, width), nn.ReLU(),
                          nn.Linear(width, width), nn.ReLU(),
                          nn.Linear(width, outputs))
 
 
 def match(regret) -> list[float]:
-    """遗憾 -> 打法：只看正的遗憾，按比例分。和表格版的 regret matching 只差最后一句：
+    """Regrets -> strategy: look only at positive regrets and split in proportion. Differs from the table version's regret matching in one last rule:
 
-    都不后悔时，表格版是平均出，这里是只出遗憾最大的那个动作（论文的做法）。
-    原因：网络的输出总有一点误差。遗憾在 0 附近时，-0.01 和 +0.01 本来没什么区别，
-    按“平均出”的规则却会得到完全不同的打法；改成“出最大的”，小误差就只带来小变化。
+    when nothing is regretted, the table version plays uniformly; here only the highest-regret action is played (as in the paper).
+    Why: the network's output always has a little error. Near 0, a regret of -0.01 or +0.01 makes no real difference,
+    yet the "play uniformly" rule would give completely different strategies; with "play the highest", small errors cause only small changes.
     """
     positive = [r if r > 0 else 0.0 for r in regret]
     total = sum(positive)
@@ -145,18 +145,18 @@ def match(regret) -> list[float]:
 
 
 def fit(net, memory: Memory, steps: int, batch: int, lr: float, generator, strategy: bool = False):
-    """训练网络 net 去拟合样本池，就是第 1 步那个训练循环。
+    """Train the network net to fit the sample pool; this is the training loop from step 1.
 
-    strategy=True 时学的是打法：输出过 softmax，各动作概率加起来是 1。
-    学习率从 lr 匀速降到接近 0：一开始步子大、学得快，最后步子小、停得稳。
-    遗憾样本本身运气成分很大，步子一直那么大的话，网络会跟着最后几批样本晃。
+    With strategy=True it learns a strategy: the output goes through softmax, so the action probabilities sum to 1.
+    The learning rate falls linearly from lr to near 0: big steps and fast learning at first, small steps and a steady finish.
+    Regret samples are very noisy; with steps that stay big, the network would wobble along with the last few batches.
     """
     n = memory.size
     x, y = torch.from_numpy(memory.x[:n]), torch.from_numpy(memory.y[:n])
     legal = torch.from_numpy(memory.legal[:n])
     weight = torch.from_numpy(memory.t[:n])
-    weight = weight / weight.mean()  # 第 t 轮的例子权重是 t：越靠后的轮次越重要
-    optimizer = torch.optim.Adam([p for p in net.parameters() if p.requires_grad], lr=lr)  # 冻住的部分不练
+    weight = weight / weight.mean()  # a sample from iteration t has weight t: later iterations count more
+    optimizer = torch.optim.Adam([p for p in net.parameters() if p.requires_grad], lr=lr)  # frozen parts are not trained
     slower = torch.optim.lr_scheduler.LinearLR(optimizer, 1.0, 0.02, steps)
     net.train()
     for _ in range(steps):
@@ -164,7 +164,7 @@ def fit(net, memory: Memory, steps: int, batch: int, lr: float, generator, strat
         out = net(x[pick])
         if strategy:
             out = torch.softmax(out.masked_fill(legal[pick] == 0, -1e9), dim=1)
-        miss = (out - y[pick]) * legal[pick]             # 不能做的动作不算
+        miss = (out - y[pick]) * legal[pick]             # illegal actions do not count
         loss = (weight[pick] * (miss ** 2).sum(1)).mean()
         optimizer.zero_grad()
         loss.backward()
@@ -179,8 +179,8 @@ class DeepCFR:
                  batched: bool = False):
         self.game = game
         self.encoder = encoder or KeyEncoder(game)
-        self.traversals = traversals  # 每一轮、每个玩家抽样走几次
-        self.batched = batched        # True：很多次抽样一起走，问网络时攒成一批（见 _sweep）
+        self.traversals = traversals  # traversals per iteration, per player
+        self.batched = batched        # True: many traversals walk together and ask the network in batches (see _sweep)
         self.width, self.steps, self.batch, self.lr = width, steps, batch, lr
         self.rng = random.Random(seed)
         self.generator = torch.Generator()
@@ -189,16 +189,16 @@ class DeepCFR:
             self.generator.manual_seed(seed)
         self.slot = {a: i for i, a in enumerate(self.encoder.actions)}
         size = self.encoder.width, len(self.slot)
-        self.regrets = [Memory(capacity, *size, self.rng) for _ in (0, 1)]  # 遗憾的样本池，两人各一个
-        self.played = Memory(capacity, *size, self.rng)                     # 每一轮打法的样本池
-        self.nets: list[nn.Module | None] = [None, None]                    # 遗憾网络。None = 还没训练，平均出
+        self.regrets = [Memory(capacity, *size, self.rng) for _ in (0, 1)]  # regret sample pools, one per player
+        self.played = Memory(capacity, *size, self.rng)                     # sample pool of each iteration's strategy
+        self.nets: list[nn.Module | None] = [None, None]                    # regret networks. None = not trained yet, play uniformly
         self.iterations = 0
         self.nodes = 0
-        self.clock = [0.0, 0.0]  # 时间花在哪：抽样走了多少秒，训练遗憾网络多少秒
-        self._now: dict[str, list[float]] = {}  # 这一轮每个决策点的打法（网络没变就不用重复问）
+        self.clock = [0.0, 0.0]  # where the time goes: seconds spent on traversals, seconds training regret networks
+        self._now: dict[str, list[float]] = {}  # this iteration's strategy per infoset (no need to ask again while the network is unchanged)
 
     def step(self) -> None:
-        """打一轮：两个玩家各当一次学习的人，各自抽样走很多次，然后重新训练自己的遗憾网络。"""
+        """One iteration: each player takes a turn as the learner, runs many traversals, then retrains their own regret network."""
         t = self.iterations + 1
         for me in (0, 1):
             started = time.perf_counter()
@@ -209,8 +209,8 @@ class DeepCFR:
                 for _ in range(self.traversals):
                     self._walk(self.game.root(), me, t)
             walked = time.perf_counter()
-            # 每一轮都从一个全新的网络开始训练（论文的做法），不接着上一轮的练：
-            # 这样每一轮的误差互不相干，平均起来会抵消；接着练的话，同一个偏差会一直带下去
+            # Every iteration trains a brand-new network (as in the paper) instead of continuing from the last one:
+            # that way each iteration's errors are unrelated and average out; continuing would carry the same bias along
             self.nets[me] = fit(self._blank(), self.regrets[me], self.steps, self.batch, self.lr, self.generator)
             self._now = {}
             self.clock[0] += walked - started
@@ -218,7 +218,7 @@ class DeepCFR:
         self.iterations = t
 
     def state(self) -> dict:
-        """训练现场：三个样本池、两个遗憾网络、随机数的状态。存下来以后能原样接着练（见 restore）。"""
+        """Training state: three sample pools, two regret networks, the random-number state. Once saved, training can resume exactly (see restore)."""
         return {"iterations": self.iterations, "nodes": self.nodes, "clock": list(self.clock),
                 "regrets": [m.state() for m in self.regrets], "played": self.played.state(),
                 "nets": [None if net is None else net.state_dict() for net in self.nets],
@@ -239,7 +239,7 @@ class DeepCFR:
         self._now = {}
 
     def _blank(self):
-        """一个全新的网络。编码器可以自带网络（比如把牌变成向量的那种）；没有就用普通的两层网络。"""
+        """A brand-new network. The encoder may bring its own (e.g. one that turns cards into vectors); otherwise a plain two-layer network."""
         if hasattr(self.encoder, "network"):
             return self.encoder.network(len(self.slot), self.width)
         return network(self.encoder.width, len(self.slot), self.width)
@@ -249,7 +249,7 @@ class DeepCFR:
             self.step()
 
     def current(self, p: int, key: str, acts) -> list[float]:
-        """这一轮在决策点 key 上的打法：问遗憾网络，再做 regret matching。"""
+        """This iteration's strategy at infoset key: ask the regret network, then do regret matching."""
         probs = self._now.get(key)
         if probs is None:
             net = self.nets[p]
@@ -263,13 +263,13 @@ class DeepCFR:
         return probs
 
     def _walk(self, s, me: int, t: int) -> float:
-        """和 toy/mccfr.py 的 _walk 同一个走法。区别只在两处“存样本”。"""
+        """The same walk as _walk in toy/mccfr.py. The only differences are the two places that store samples."""
         game = self.game
         self.nodes += 1
         if game.is_over(s):
             return game.payoff(s)[me]
         p = game.player(s)
-        if p == CHANCE:  # 发牌：只抽一种
+        if p == CHANCE:  # deal: sample just one
             return self._walk(game.next(s, draw(game, s, self.rng)), me, t)
 
         key = game.infoset(s)
@@ -277,42 +277,42 @@ class DeepCFR:
         probs = self.current(p, key, acts)
         slots = [self.slot[a] for a in acts]
 
-        if p != me:  # 对手：把他这一轮的打法存成样本，然后只抽一个动作
+        if p != me:  # opponent: store this iteration's strategy as a sample, then sample just one action
             self.played.add(self.encoder.encode(key), slots, probs, t)
             return self._walk(game.next(s, sample(list(zip(acts, probs)), self.rng)), me, t)
 
-        # 自己：每个动作都走一遍，算出遗憾，存成样本（表格版在这里是 regret[a] += ...）
+        # Self: walk every action, compute regrets, store them as a sample (the table version does regret[a] += ... here)
         gain = [self._walk(game.next(s, a), me, t) for a in acts]
         node = sum(pr * g for pr, g in zip(probs, gain))
         self.regrets[me].add(self.encoder.encode(key), slots, [g - node for g in gain], t)
         return node
 
     def _sweep(self, me: int, t: int, count: int) -> None:
-        """count 次抽样一起走。算出来的东西和 _walk 走 count 次一样，只是问网络的方式不同。
+        """count traversals walked together. The result is the same as running _walk count times; only the way the network is asked differs.
 
-        _walk 每到一个决策点就单独问一次网络，一次几十微秒，是查表的几十倍。
-        网络一次算 1000 行并不比算 1 行慢多少，所以这里一层一层往下走：
-        同一层里所有轮到对手的局面攒成一批，问一次网络，各抽一个动作，再走下一层。
-        自己的决策点，打法只在最后算遗憾时才用到，所以全部走完以后一批问完。
+        _walk asks the network separately at every infoset, tens of microseconds each time, dozens of times slower than a table lookup.
+        A network computes 1000 rows hardly slower than 1 row, so here we go down level by level:
+        all opponent-to-act states on one level are gathered into a batch, the network is asked once, each samples an action, then the next level.
+        At our own infosets the strategy is only needed at the end, to compute regrets, so they are all asked in one batch after the walk.
 
-        等回音的地方用 (哪个自己的决策点, 它的第几个动作) 记着：对手的局面只是路过，
-        回音的去处原样传给他抽中的那个后继；走到结局，就把输赢填回那个位置。
+        Places waiting for a value are tracked as (which of our infosets, which of its actions): opponent states are
+        just passed through, handing that destination on to the sampled successor; at a terminal, the payoff is filled in there.
         """
         game, rng, encode = self.game, self.rng, self.encoder.encode
         root = game.root()
-        frontier = [(root, -1, 0)] * count          # (局面, 回音填到哪个决策点, 填到它的第几个动作)
-        rows, slots, gains, back = [], [], [], []   # 自己的决策点：输入的一行、能做的动作、各动作的输赢、自己的回音去处
+        frontier = [(root, -1, 0)] * count          # (state, which infoset the value goes back to, which of its actions)
+        rows, slots, gains, back = [], [], [], []   # our infosets: input row, legal actions, payoff per action, where our own value goes back to
         while frontier:
             waiting, following = [], []
             for s, parent, pos in frontier:
                 self.nodes += 1
-                while game.player(s) == CHANCE and not game.is_over(s):   # 发牌：只抽一种
+                while game.player(s) == CHANCE and not game.is_over(s):   # deal: sample just one
                     s = game.next(s, draw(game, s, rng))
                     self.nodes += 1
                 if game.is_over(s):
                     if parent >= 0:
                         gains[parent][pos] = game.payoff(s)[me]
-                elif game.player(s) == me:           # 自己：每个动作都要走
+                elif game.player(s) == me:           # self: every action must be walked
                     acts = game.actions(s)
                     rows.append(encode(game.infoset(s)))
                     slots.append([self.slot[a] for a in acts])
@@ -320,7 +320,7 @@ class DeepCFR:
                     back.append((parent, pos))
                     here = len(rows) - 1
                     following.extend((game.next(s, a), here, i) for i, a in enumerate(acts))
-                else:                                # 对手：先攒着
+                else:                                # opponent: gather for now
                     waiting.append((s, parent, pos))
             if waiting:
                 keys = [encode(game.infoset(s)) for s, _, _ in waiting]
@@ -333,7 +333,7 @@ class DeepCFR:
             frontier = following
         if not rows:
             return
-        # 往回算：后走到的决策点在后面，所以倒着来，每个决策点的输赢算好了再填给它的上家
+        # Back up: infosets reached later sit later in the list, so go in reverse; each one's value is computed, then handed to its parent
         for i, probs in zip(range(len(rows) - 1, -1, -1), reversed(self._ask(me, rows, slots))):
             node = sum(pr * g for pr, g in zip(probs, gains[i]))
             self.regrets[me].add(rows[i], slots[i], [g - node for g in gains[i]], t)
@@ -342,7 +342,7 @@ class DeepCFR:
                 gains[parent][pos] = node
 
     def _ask(self, p: int, rows, slots) -> list[list[float]]:
-        """一批决策点在这一轮的打法：一次问完遗憾网络，再各自做 regret matching。"""
+        """This iteration's strategy at a batch of infosets: ask the regret network once, then do regret matching for each."""
         net = self.nets[p]
         if net is None:
             return [[1 / len(where)] * len(where) for where in slots]
@@ -351,21 +351,21 @@ class DeepCFR:
         return [match([row[i] for i in where]) for row, where in zip(out, slots)]
 
     def average_net(self, steps: int | None = None, batch: int | None = None):
-        """所有轮次的平均打法，以网络的形式：训练打法网络去拟合打法样本池。
+        """The average strategy over all iterations, as a network: train the policy network to fit the strategy sample pool.
 
-        只在最后训练一次，所以练得久一点（默认是遗憾网络的 10 倍步数）；batch 是每一步看几个例子。
+        Trained only once, at the end, so it trains longer (10x the regret network's steps by default); batch is samples per step.
         """
         self.policy = fit(self._blank(), self.played, steps or 10 * self.steps, batch or self.batch, self.lr,
                           self.generator, strategy=True)
         return self.policy
 
     def average(self, steps: int | None = None) -> Strategy:
-        """平均打法写成策略表：把每个决策点问一遍。只适合决策点数得过来的小游戏。"""
+        """The average strategy written out as a strategy table: ask about every infoset. Only for small games whose infosets can be listed."""
         sets = infosets(self.game)
         return self.ask(self.average_net(steps), {key: acts for key, (_, acts) in sets.items()})
 
     def ask(self, policy, spots: dict[str, tuple[str, ...]]) -> Strategy:
-        """拿一批决策点（名字 -> 能做的动作）去问打法网络。"""
+        """Ask the policy network about a batch of infosets (name -> legal actions)."""
         keys = list(spots)
         with torch.no_grad():
             out = policy(torch.from_numpy(np.stack([self.encoder.encode(k) for k in keys])))
@@ -377,10 +377,10 @@ class DeepCFR:
         return strategy
 
 
-# ---- 命令行 ----
+# ---- Command line ----
 
 def checkpoints(total: int) -> list[int]:
-    """训练中途在哪些轮数停下来量一次：10、30、100、300……最后一轮。"""
+    """Which iterations to pause at mid-training for a measurement: 10, 30, 100, 300... and the last one."""
     marks, n = [], 10
     while n < total:
         marks.append(n)
@@ -407,14 +407,14 @@ def train(game, iterations: int, path, say, seed=None, **settings) -> dict:
     encoder = solver.encoder
     cells = sum(len(acts) for _, acts in infosets(game).values())
     size = parameters(network(encoder.width, len(encoder.actions), solver.width))
-    say(f"用 Deep CFR 训练 {game.title}：{iterations} 轮。每一轮，两个玩家各抽样走 {solver.traversals} 次，"
-        "把算出的遗憾存进样本池，再训练遗憾网络。")
-    say(f"网络：输入 {encoder.width} 格 0/1，输出 {len(encoder.actions)} 个动作，{size} 个参数。"
-        f"这个游戏有 {len(encoder.keys)} 个决策点，表格版只要记 {cells} 个数。")
-    say(f"可剥削度越接近 0 越好，乱打是 {exploitability(game, uniform(game)):.3f}；{game.value_note}。")
+    say(f"Training {game.title} with Deep CFR: {iterations} iterations. Each iteration, both players run {solver.traversals} traversals, "
+        "store the computed regrets in a sample pool, then train the regret network.")
+    say(f"Network: input of {encoder.width} 0/1 cells, output of {len(encoder.actions)} actions, {size} parameters. "
+        f"This game has {len(encoder.keys)} infosets; the table version only stores {cells} numbers.")
+    say(f"Exploitability: the closer to 0 the better; random play is {exploitability(game, uniform(game)):.3f}; {game.value_note}.")
     say()
-    say(f"  {_pad('轮数', 8)}{_pad('用时', 12)}{_pad('遗憾样本', 12)}{_pad('可剥削度', 12)}先手平均每手")
-    spent = 0.0  # 只算训练的时间，不算中途训练打法网络、量可剥削度的时间
+    say(f"  {_pad('Iter', 8)}{_pad('Time', 12)}{_pad('Regret samples', 16)}{_pad('Exploitability', 16)}First player avg per hand")
+    spent = 0.0  # training time only; excludes mid-run policy-network training and exploitability measurements
     history = []
     for mark in checkpoints(iterations):
         started = time.perf_counter()
@@ -422,10 +422,10 @@ def train(game, iterations: int, path, say, seed=None, **settings) -> dict:
         spent += time.perf_counter() - started
         avg = solver.average()
         history.append([mark, exploitability(game, avg), expected_value(game, avg)[0], spent])
-        say(f"  {mark:<8}{_pad(f'{spent:.1f} 秒', 12)}{solver.regrets[0].seen + solver.regrets[1].seen:<12}"
-            f"{history[-1][1]:<12.5f}{history[-1][2]:+.5f}")
+        say(f"  {mark:<8}{_pad(f'{spent:.1f} s', 12)}{solver.regrets[0].seen + solver.regrets[1].seen:<16}"
+            f"{history[-1][1]:<16.5f}{history[-1][2]:+.5f}")
 
-    # 对照：表格版的抽样 CFR，走同样多次
+    # For comparison: tabular sampled CFR with the same number of traversals
     walks = iterations * solver.traversals
     started = time.perf_counter()
     table = MCCFR(game, seed)
@@ -439,9 +439,9 @@ def train(game, iterations: int, path, say, seed=None, **settings) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(saved, ensure_ascii=False, indent=1), encoding="utf-8")
     say()
-    say(f"对照：表格版抽样 CFR 同样走 {walks} 次，可剥削度 {table_cost:.5f}，用时 {table_seconds:.1f} 秒。")
-    say(f"训练用时 {spent:.1f} 秒。学到的策略存到了 {path}")
-    say(f"看它学到了什么：pnpm poker:deep {game.name}    和它打一局：pnpm poker:{game.name} --opponent cfr --algo deep")
+    say(f"For comparison: tabular sampled CFR with the same {walks} traversals: exploitability {table_cost:.5f}, in {table_seconds:.1f} s.")
+    say(f"Training took {spent:.1f} s. The learned strategy was saved to {path}")
+    say(f"See what it learned: pnpm poker:deep {game.name}    Play a game against it: pnpm poker:{game.name} --opponent cfr --algo deep")
     return saved
 
 
@@ -451,20 +451,20 @@ def show(game, saved: dict, say, everything: bool = False) -> None:
     from ..toy.exploit import exploitability
 
     table = saved["table"]
-    say(f"Deep CFR 和表格版，在 {game.title} 上对照（可剥削度越小越好）：")
+    say(f"Deep CFR next to the table version on {game.title} (lower exploitability is better):")
     say()
     pad = play._pad
-    walks = f"{saved['iterations']} 轮 × 每人 {saved['traversals']} 次抽样"
-    say(f"  {pad('', 18)}{pad('训练量', 30)}{pad('可剥削度', 12)}用时")
-    say(f"  {pad('乱打', 18)}{pad('', 30)}{exploitability(game, uniform(game)):<12.4f}")
-    say(f"  {pad('网络版 Deep CFR', 18)}{pad(walks, 30)}{saved['exploitability']:<12.4f}{saved['seconds']:.0f} 秒")
-    same = f"同样走 {table['walks']} 次"
-    say(f"  {pad('表格版抽样 CFR', 18)}{pad(same, 30)}{table['exploitability']:<12.4f}{table['seconds']:.1f} 秒")
-    say(f"  网络有 {saved['parameters']} 个参数；表格版只要记 "
-        f"{sum(len(probs) for probs in saved['strategy'].values())} 个数。")
+    walks = f"{saved['iterations']} iterations × {saved['traversals']} traversals per player"
+    say(f"  {pad('', 22)}{pad('Training', 46)}{pad('Exploitability', 16)}Time")
+    say(f"  {pad('Random', 22)}{pad('', 46)}{exploitability(game, uniform(game)):<16.4f}")
+    say(f"  {pad('Deep CFR (network)', 22)}{pad(walks, 46)}{saved['exploitability']:<16.4f}{saved['seconds']:.0f} s")
+    same = f"the same {table['walks']} traversals"
+    say(f"  {pad('Sampled CFR (table)', 22)}{pad(same, 46)}{table['exploitability']:<16.4f}{table['seconds']:.1f} s")
+    say(f"  The network has {saved['parameters']} parameters; the table version only stores "
+        f"{sum(len(probs) for probs in saved['strategy'].values())} numbers.")
     say()
-    say("小游戏上网络版又慢又不如表格准：这一步只为确认“用网络代替表”这条路走得通。")
-    say("网络的用处在表装不下的时候，那是后面几步的事。")
+    say("On small games the network version is slower and less accurate than the table: this step only confirms that replacing the table with a network works.")
+    say("A network pays off when the table no longer fits; that comes in the later steps.")
     say()
     play.show(game, saved, say, everything)
 
@@ -478,34 +478,34 @@ def main(argv=None, out=None) -> None:
     from ..toy import play
 
     argv = sys.argv[1:] if argv is None else list(argv)
-    if argv[:1] == ["pushfold"]:  # 第 3 步：网络直接看两张真牌，有自己的一套参数
+    if argv[:1] == ["pushfold"]:  # step 3: the network reads the two real cards; has its own set of options
         from . import pushfold
         return pushfold.main(argv[1:], out)
-    if argv[:1] == ["holdem"]:    # 第 4 步：德州的决策点怎么交给网络、速度
+    if argv[:1] == ["holdem"]:    # step 4: how hold'em infosets are fed to the network, and speed
         from . import hunl
         return hunl.main(argv[1:], out)
-    if argv[:1] == ["train"]:     # 第 5 步：在德州上正式训练，存模型、画曲线
+    if argv[:1] == ["train"]:     # step 5: a proper training run on hold'em, saving models and drawing curves
         from . import train as formal
         return formal.main(argv[1:], out)
-    if argv[:1] == ["arena"]:     # 第 6 步：网络上真牌桌，和规则机器人、表格 AI 对打
+    if argv[:1] == ["arena"]:     # step 6: the network at the real table, against rule-based bots and the tabular AI
         from .. import arena
         return arena.main(argv[1:], out, hero="net", vs="c,t,l,bp")
-    if argv[:1] == ["play"]:      # 第 6 步：你自己和网络单挑
+    if argv[:1] == ["play"]:      # step 6: play the network heads-up yourself
         from .. import cli
         return cli.main(["--bots", "n", *argv[1:]], out=out)
     out = out or sys.stdout
-    parser = argparse.ArgumentParser(prog="deep", description="Deep CFR 的最小版：在小游戏上用神经网络代替遗憾表。"
-                                     "另有 deep pushfold（全下或弃牌，网络直接看两张真牌）、deep holdem"
-                                     "（德州的决策点怎么交给网络、速度）、deep train（在德州上正式训练）、"
-                                     "deep arena（网络上真牌桌对打）和 deep play（你和网络单挑），"
-                                     "各有自己的 --help")
+    parser = argparse.ArgumentParser(prog="deep", description="A minimal Deep CFR: a neural network replaces the regret table on small games. "
+                                     "Also: deep pushfold (push/fold, the network reads the two real cards), deep holdem "
+                                     "(how hold'em infosets are fed to the network, and speed), deep train (a proper training run on hold'em), "
+                                     "deep arena (the network plays at the real table) and deep play (you against the network heads-up); "
+                                     "each has its own --help")
     parser.add_argument("game", nargs="?", default="kuhn", choices=("kuhn", "leduc"))
-    parser.add_argument("--train", nargs="?", const=0, type=int, metavar="轮数", help="训练并存下策略")
-    parser.add_argument("--traversals", type=int, metavar="次数", help="每一轮每个玩家抽样走几次")
-    parser.add_argument("--steps", type=int, metavar="步数", help="每次训练遗憾网络走几步（越多越准、越慢）")
-    parser.add_argument("--all", action="store_true", help="决策点很多时也全部列出")
-    parser.add_argument("--strategy-file", help="策略存在哪（默认 data/strategies/<游戏>-deep.json）")
-    parser.add_argument("--seed", type=int, help="固定随机种子")
+    parser.add_argument("--train", nargs="?", const=0, type=int, metavar="ITERATIONS", help="train and save the strategy")
+    parser.add_argument("--traversals", type=int, metavar="N", help="traversals per iteration, per player")
+    parser.add_argument("--steps", type=int, metavar="STEPS", help="steps per regret-network training (more is more accurate and slower)")
+    parser.add_argument("--all", action="store_true", help="list everything even when there are many infosets")
+    parser.add_argument("--strategy-file", help="where the strategy is saved (default data/strategies/<game>-deep.json)")
+    parser.add_argument("--seed", type=int, help="fix the random seed")
     args = parser.parse_args(argv)
 
     def say(text: str = "") -> None:
@@ -516,17 +516,17 @@ def main(argv=None, out=None) -> None:
     defaults = DEFAULTS[game.name]
     if args.train is not None:
         if args.train < 0 or any(v is not None and v < 1 for v in (args.traversals, args.steps)):
-            parser.error("轮数、抽样次数、训练步数都至少是 1")
-        torch.set_num_threads(1)  # 网络很小，多线程反而慢
+            parser.error("iterations, traversals and training steps must each be at least 1")
+        torch.set_num_threads(1)  # the network is tiny; more threads only slow it down
         train(game, args.train or defaults["iterations"], path, say, args.seed,
               traversals=args.traversals or defaults["traversals"], steps=args.steps or defaults["steps"])
         return
     if not path.exists():
-        parser.error(f"还没有训练出来的策略（{path}）。先运行：pnpm poker:deep {game.name} --train")
+        parser.error(f"No trained strategy yet ({path}). Run first: pnpm poker:deep {game.name} --train")
     show(game, json.loads(path.read_text(encoding="utf-8")), say, args.all)
 
 
-# 每个游戏默认训练多少：轮数、每轮每人抽样走几次、每次训练遗憾网络走几步
+# Default training size per game: iterations, traversals per player per iteration, steps per regret-network training
 DEFAULTS = {"kuhn": {"iterations": 300, "traversals": 100, "steps": 300},
             "leduc": {"iterations": 300, "traversals": 300, "steps": 1000}}
 

@@ -2,7 +2,7 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-# 打牌时自动存的牌局记录不进 git
+# hand histories saved automatically while playing are not in git
 /data/
-# pnpm deploy:poker 生成的上线目录
+# static site built by pnpm deploy:poker (python -m web.build)
 /dist/

@@ -1,6 +1,7 @@
-/* 德州扑克网页牌桌。
-   页面本身沿用站点的“编辑风”令牌（纸色底、衬线标题、等宽元信息、一个朱砂色强调），
-   牌桌是自己的一套：深绿毡面的长圆桌。颜色值抄自 src/styles/global.css，这个页面是独立的，不引用站点样式。 */
+/* Texas hold'em web table.
+   The page itself keeps the site's "editorial" tokens (paper-coloured background, serif headings, monospace
+   meta text, one vermilion accent); the table has its own look: an oval table with dark green felt. The colour
+   values are copied from src/styles/global.css; this page stands alone and does not import the site's styles. */
 :root {
   color-scheme: light dark;
   --bg: #faf8f3;
@@ -51,7 +52,7 @@ body {
 }
 button, input, select { font: inherit; color: inherit; }
 
-/* ---------- 顶栏 ---------- */
+/* ---------- top bar ---------- */
 .bar {
   display: flex;
   align-items: baseline;
@@ -79,21 +80,22 @@ main {
   padding: 0.5rem var(--gutter) 2rem;
 }
 
-/* ---------- 牌桌 ---------- */
-/* .table 这个方框装下牌桌上的所有东西：座位贴着方框的边放，绝不出框；
-   毡面比方框小一圈，座位压在桌沿上。座位在哪由 main.js 给两个 0～1 的数（--x、--y）。 */
+/* ---------- table ---------- */
+/* The .table box holds everything on the table: seats sit against the edges of the box and never leave it;
+   the felt is a little smaller than the box, so seats rest on the rail. main.js says where each seat goes
+   with two numbers from 0 to 1 (--x, --y). */
 .table {
   position: relative;
   container-type: inline-size;
   width: 100%;
   max-width: 60rem;
   margin: 0.75rem auto 1rem;
-  /* 高度跟着屏幕走：顶栏 + 牌桌 + 操作栏正好一屏，轮到你时不用滚动 */
+  /* The height follows the screen: top bar + table + action bar fill exactly one screen, so there is no scrolling on your turn */
   height: clamp(30rem, calc(100dvh - 14.75rem), 38rem);
   --seat-w: 9rem;
-  --cards-h: 3.7rem;                         /* 座位上放牌的那一格：高度固定，亮牌时座位不会变高 */
-  --seat-h: calc(var(--cards-h) + 4.85rem);  /* 牌 + 名牌 3.15 + 说的话 1.2 + 两条缝 0.5 */
-  --bet-dx: clamp(5.5rem, 14cqw, 9rem);      /* 面前的注离座位中心多远（横向；竖向贴着座位的边） */
+  --cards-h: 3.7rem;                         /* the slot for cards on a seat: fixed height, so showing cards does not make the seat taller */
+  --seat-h: calc(var(--cards-h) + 4.85rem);  /* cards + name plate 3.15 + what was said 1.2 + two gaps 0.5 */
+  --bet-dx: clamp(5.5rem, 14cqw, 9rem);      /* how far the bet is from the seat centre (horizontally; vertically it hugs the seat's edge) */
 }
 .felt {
   position: absolute;
@@ -125,10 +127,10 @@ main {
 .banner { min-height: 1.3rem; max-width: 26rem; font-size: 0.875rem; color: #f3efe4; text-align: center; text-shadow: 0 1px 2px rgb(0 0 0 / 0.5); }
 .banner div { animation: rise 0.28s ease-out; }
 @keyframes rise { from { transform: translateY(0.4rem); opacity: 0; } }
-/* 飞来飞去的筹码画在这一层：盖在座位上面，不挡点击 */
+/* Flying chips are drawn on this layer: above the seats, without blocking clicks */
 #fx { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
 
-/* ---------- 牌 ---------- */
+/* ---------- cards ---------- */
 .card {
   --w: 2.6rem;
   display: inline-flex;
@@ -154,7 +156,7 @@ main {
 .card.slot { background: none; box-shadow: none; border: 1px dashed rgb(255 255 255 / 0.22); }
 .card.small { --w: 1.8rem; }
 .card.big { --w: 3.3rem; }
-/* ---------- 座位 ---------- */
+/* ---------- seats ---------- */
 .seat {
   --h: var(--seat-h);
   position: absolute;
@@ -169,9 +171,10 @@ main {
   height: var(--h);
   text-align: center;
 }
-.seat.me { --h: calc(var(--seat-h) + 1rem); } /* 你的牌大一号 */
+.seat.me { --h: calc(var(--seat-h) + 1rem); } /* your cards are one size bigger */
 .seat .cards { flex: none; display: flex; gap: 0.2rem; height: var(--cards-h); align-items: flex-end; perspective: 30rem; }
 .seat.me .cards { height: calc(var(--cards-h) + 1rem); }
+.seat:has(.name span) { --h: calc(var(--seat-h) + 0.95rem); } /* a style name under the bot's name is one more line */
 .seat > :not(.bet) { transition: opacity 0.25s; }
 .plate {
   position: relative;
@@ -184,9 +187,9 @@ main {
   box-shadow: 0 2px 6px rgb(0 0 0 / 0.18);
 }
 .plate .name { font-size: 0.875rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.plate .name span { font-family: var(--font-mono); font-size: 0.6875rem; font-weight: 400; color: var(--muted); margin-left: 0.3em; }
+.plate .name span { display: block; font-family: var(--font-mono); font-size: 0.6875rem; font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 .plate .stack { font-family: var(--font-mono); font-size: 0.875rem; white-space: nowrap; }
-/* 庄家的标记挂在左上角，大小盲挂在右上角：单挑时一个人两个标记，也不会盖住名字 */
+/* The button tag hangs at the top left, the blinds at the top right: heads-up one player has two tags, and they still do not cover the name */
 .plate .tags { position: absolute; top: -0.6rem; left: -0.4rem; right: -0.4rem; display: flex; justify-content: flex-end; gap: 0.15rem; pointer-events: none; }
 .tag {
   font-family: var(--font-mono);
@@ -211,13 +214,13 @@ main {
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.2);
 }
 .seat .said:empty { visibility: hidden; }
-/* 轮到谁：名牌外面一圈朱砂色，一呼一吸 */
+/* Whose turn it is: a vermilion ring around the name plate, breathing in and out */
 .seat.acting .plate { border-color: var(--accent); animation: turn 1.3s ease-in-out infinite; }
 @keyframes turn {
   0%, 100% { box-shadow: 0 0 0 2px var(--accent), 0 2px 6px rgb(0 0 0 / 0.18); }
   50% { box-shadow: 0 0 0 2px var(--accent), 0 0 0 7px color-mix(in srgb, var(--accent) 28%, transparent); }
 }
-/* 机器人在想：三个点轮流亮 */
+/* A bot is thinking: three dots light up in turn */
 .dots { display: inline-flex; gap: 0.2rem; align-items: center; height: 1.2rem; }
 .dots i { width: 0.3rem; height: 0.3rem; border-radius: 50%; background: currentColor; animation: dot 1s infinite; }
 .dots i:nth-child(2) { animation-delay: 0.15s; }
@@ -234,7 +237,7 @@ main {
 .plate .delta.up { color: #2f8f5b; }
 .plate .delta.down { color: var(--accent); }
 
-/* 每人面前这条街已经下的注：挂在座位上，朝桌子中心的方向挪出去（方向 --bx、--by 也由 main.js 给） */
+/* What each player has bet on this street: attached to the seat and moved out towards the table centre (main.js gives the direction too, --bx, --by) */
 .bet {
   position: absolute;
   left: calc(50% + var(--bx) * var(--bet-dx));
@@ -251,7 +254,7 @@ main {
   white-space: nowrap;
 }
 
-/* ---------- 你的操作 ---------- */
+/* ---------- your controls ---------- */
 .controls {
   max-width: 60rem;
   margin: 0 auto;
@@ -299,7 +302,7 @@ main {
   border-radius: 0.25rem;
   color: var(--ink-2);
 }
-@media (hover: none) { .keys, .btn kbd { display: none; } } /* 触屏上没有键盘 */
+@media (hover: none) { .keys, .btn kbd { display: none; } } /* touch screens have no keyboard */
 .credit { margin: 0; font-size: 0.75rem; color: var(--muted); }
 .credit a { color: var(--ink-2); text-underline-offset: 0.2em; }
 .credit a:hover { color: var(--accent); }
@@ -315,14 +318,14 @@ main {
   border-radius: 0.4rem;
 }
 
-.over { display: flex; gap: 0.5rem; }
+.over { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; }
 
-/* ---------- 开局设置和战绩 ---------- */
+/* ---------- game settings and results ---------- */
 .overlay {
   position: fixed;
   inset: 0;
   display: grid;
-  place-items: start center; /* 靠上放：加减对手时表单变高，按钮不会跟着跳 */
+  place-items: start center; /* placed near the top: the form grows as opponents are added or removed, and the buttons do not jump */
   padding: 12vh 1rem 1rem;
   background: rgb(0 0 0 / 0.45);
   z-index: 5;
@@ -339,10 +342,10 @@ main {
 .sheet h2 { margin: 0 0 0.75rem; font-family: var(--font-serif); font-size: 1.5rem; font-weight: 600; }
 .sheet fieldset { border: 0; padding: 0; margin: 0 0 1rem; }
 .sheet legend { padding: 0; margin-bottom: 0.4rem; font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); }
-.sheet .row { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1.25rem; }
+.sheet .row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; margin-top: 1.25rem; }
 .count { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
 .count output { min-width: 1.5rem; text-align: center; font-family: var(--font-mono); font-size: 1.125rem; }
-.bot-row { display: grid; grid-template-columns: 4.5rem 7.5rem 1fr; align-items: center; gap: 0.6rem; padding: 0.25rem 0; }
+.bot-row { display: grid; grid-template-columns: 3.5rem 10.5rem 1fr; align-items: center; gap: 0.6rem; padding: 0.25rem 0; }
 .bot-row label { font-size: 0.875rem; }
 .bot-row small { color: var(--muted); font-size: 0.75rem; }
 select {
@@ -368,7 +371,7 @@ select {
 .stats .up { color: #2f8f5b; font-weight: 600; }
 .stats .down { color: var(--accent); font-weight: 600; }
 
-/* ---------- 右边：提示和本手记录 ---------- */
+/* ---------- right side: hint and hand log ---------- */
 .side { display: grid; gap: 1rem; padding-top: 1rem; }
 .panel { border: 1px solid var(--rule); border-radius: 0.75rem; background: var(--bg-elev); padding: 0.75rem 1rem 1rem; }
 .panel header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.5rem; }
@@ -378,9 +381,9 @@ select {
 .advice { margin: 0 0 0.6rem; }
 .advice b { font-family: var(--font-serif); font-size: 1.375rem; color: var(--accent); margin-right: 0.4em; }
 .advice span { font-size: 0.875rem; color: var(--ink-2); }
-/* 蓝图在这个局面的打法：每个动作一行，条的长度是它打几成 */
+/* How the blueprint plays this spot: one row per action, the bar's length is its share */
 .mix { display: grid; gap: 0.3rem; margin: 0 0 0.7rem; }
-.mix-row { display: grid; grid-template-columns: 5.6rem minmax(0, 1fr) 2.4rem; align-items: center; gap: 0.5rem; font-size: 0.875rem; }
+.mix-row { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr) 2.4rem; align-items: center; gap: 0.5rem; font-size: 0.875rem; }
 .mix-row > :last-child { text-align: right; font-family: var(--font-mono); font-size: 0.8125rem; color: var(--ink-2); }
 .mix-row[data-to] { cursor: pointer; }
 .mix-row[data-to]:hover > :first-child { color: var(--accent); }
@@ -389,7 +392,7 @@ select {
 .mix-row:first-child .mix-bar i { background: var(--accent); }
 .second { margin: 0 0 0.2rem; font-size: 0.8125rem; color: var(--muted); }
 .second b { color: var(--ink-2); font-weight: 600; }
-/* 胜率条：填到估算胜率，竖线标出“至少要多少才不亏” */
+/* equity bar: filled up to the estimated equity; the vertical line marks "the least you need to break even" */
 .meter { position: relative; height: 0.6rem; border-radius: 999px; background: var(--rule); margin: 1.1rem 0 0.9rem; }
 .meter .fill { height: 100%; border-radius: 999px; background: #2f8f5b; }
 .meter .fill.short { background: var(--accent); }
@@ -421,7 +424,7 @@ select {
 .c.red { color: var(--card-red); }
 @media (prefers-color-scheme: dark) { .c.red { color: var(--accent); } }
 
-/* ---------- 加载 ---------- */
+/* ---------- loading ---------- */
 #loading {
   position: fixed;
   inset: 0;
@@ -435,22 +438,26 @@ select {
 #loading span { font-family: var(--font-mono); font-size: 0.8125rem; color: var(--muted); }
 #loading.failed span { color: var(--accent); white-space: pre-wrap; text-align: left; max-width: 80vw; }
 
-/* ---------- 窄一点：提示和记录挪到牌桌下面 ---------- */
+/* ---------- a bit narrower: hint and hand log move below the table ---------- */
 @media (max-width: 1100px) {
   main { grid-template-columns: minmax(0, 1fr); }
   .side { padding-top: 0; }
-  .brief { display: block; } /* 提示面板不在眼前了：操作栏里留一行最要紧的 */
+  .brief { display: block; } /* the hint panel is out of sight now: the action bar keeps one line with the essentials */
 }
 
-/* ---------- 竖屏（手机）：牌桌竖过来，操作栏钉在屏幕底下 ---------- */
+/* ---------- portrait (phones): the table turns upright, the action bar is pinned to the bottom of the screen ---------- */
 @media (max-width: 720px) {
   .bar { gap: 0.3rem 0.75rem; padding: 0.6rem var(--gutter) 0.5rem; }
   .bar h1 { font-size: 1.15rem; }
   .bar h1 small { display: none; }
   .meta { font-size: 0.6875rem; }
   .tools { width: 100%; margin-left: 0; justify-content: space-between; }
+  /* the English labels are wider: tighten the top-bar buttons so all five still fit on one row */
+  .tools { gap: 0.25rem; }
+  .tools .btn.small { padding-inline: 0.3rem; }
+  .speed { margin-right: 0; }
   main { padding-top: 0; padding-bottom: 1rem; }
-  /* 牌桌的高度 = 一屏减去顶栏和操作栏，所以轮到你时不用滚动就能看到按钮 */
+  /* Table height = one screen minus the top bar and the action bar, so on your turn the buttons are visible without scrolling */
   .table {
     height: clamp(24rem, calc(100dvh - 18.3rem), 36rem);
     margin: 0.4rem auto 0.5rem;
@@ -459,10 +466,10 @@ select {
     --seat-h: calc(var(--cards-h) + 4.15rem);
   }
   .felt { inset: 2.3rem 1.5rem 3.3rem; border-width: 0.6rem; border-radius: 7.5rem; }
-  /* 公共牌几乎和桌面一样宽，所以两边的座位不和它放在同一个高度：对手排在它的上面和下面（--px、--py） */
+  /* The board is almost as wide as the table, so the side seats are not at the same height as it: opponents go above and below it (--px, --py) */
   .middle { top: 37%; bottom: auto; justify-content: flex-start; gap: 0.35rem; }
   .board { gap: 0.25rem; }
-  .banner { display: none; } /* 谁赢了多少：看操作栏那一行和本手记录 */
+  .banner { display: none; } /* who won how much: see the line in the action bar and the hand log */
   .seat {
     gap: 0.2rem;
     left: calc(var(--px) * (100% - var(--seat-w)) + var(--seat-w) / 2);
@@ -470,6 +477,8 @@ select {
   }
   .plate { padding: 0.2rem 0.35rem 0.25rem; line-height: 1.3; }
   .plate .name, .plate .stack { font-size: 0.78rem; }
+  .plate .name span { white-space: normal; } /* "Tight-aggressive" is wider than the plate here: let it take two lines */
+  .seat:has(.name span) { --h: calc(var(--seat-h) + 1.8rem); }
   .plate .tags { top: -0.55rem; left: -0.25rem; right: -0.25rem; }
   .seat .said { font-size: 0.6875rem; line-height: 1.15rem; height: 1.15rem; padding: 0 0.4rem; }
   .bet {
@@ -505,22 +514,24 @@ select {
   .raise input[type='range'] { grid-column: 1 / -1; width: 100%; margin: 0.15rem 0; }
   .buttons, #btn-next, .over { grid-row: auto; }
   .buttons { justify-self: stretch; flex-wrap: nowrap; }
-  .buttons .btn { flex: 1 1 0; min-width: 0; padding: 0.7rem 0.3rem; }
+  .buttons .btn { flex: 1 1 0; min-width: 0; padding: 0.7rem 0.3rem; white-space: normal; }
+  .bot-row { grid-template-columns: 3.5rem minmax(0, 1fr); }
+  .bot-row small { grid-column: 1 / -1; }
   #btn-next { justify-self: stretch; padding: 0.7rem; }
   .btn kbd { display: none; }
 }
 
-/* 不想看动画的人：系统里关了“减弱动态效果”就全部不动（main.js 里飞的筹码和发牌也看这个开关） */
+/* For people who do not want animation: with "Reduce motion" turned on in the system nothing moves (the flying chips and the dealing in main.js check this setting too) */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
-/* ---------- 声音 / 自动发牌的开关，自动发下一手的进度 ---------- */
+/* ---------- sound / auto-deal toggles, progress of the automatic next deal ---------- */
 .toggle::before { content: "○ "; color: var(--muted); }
 .toggle[aria-pressed="true"]::before { content: "● "; color: var(--accent); }
 .toggle[aria-pressed="false"] { color: var(--muted); }
 #btn-next { position: relative; overflow: hidden; }
-#btn-next.auto::after { /* 从左到右走完就自动发牌 */
+#btn-next.auto::after { /* when it has run from left to right, the next hand is dealt */
   content: "";
   position: absolute;
   left: 0;
@@ -534,7 +545,7 @@ select {
 }
 @keyframes next-wait { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 
-/* ---------- 开局设置：自己挑风格、规则 ---------- */
+/* ---------- game settings: picking styles yourself, rules ---------- */
 #bots-detail summary { font-size: 0.8125rem; color: var(--ink-2); cursor: pointer; padding: 0.15rem 0; }
 #bots-detail[open] summary { margin-bottom: 0.25rem; }
 .check { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.875rem; cursor: pointer; }

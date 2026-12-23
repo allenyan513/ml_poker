@@ -1,4 +1,5 @@
-"""训练：能按时间训练、存快照、中断后接着练；量尺（专门针对它的对手）随训练下降。"""
+"""Training: trains by time, saves snapshots, resumes after a stop; the yardstick (an exploiter built
+to beat it) goes down with training."""
 
 import io
 import json
@@ -50,7 +51,7 @@ def test_trainer_saves_snapshots_on_schedule(game, tmp_path):
     lines = []
     trainer.train(1.2, lambda text="": lines.append(text), marks=(0.4, 0.8, 5.0))
     rounds = [row[0] for row in trainer.history]
-    assert len(rounds) == 3 and rounds == sorted(set(rounds))            # 0.4 秒、0.8 秒、结束时各一份
+    assert len(rounds) == 3 and rounds == sorted(set(rounds))            # one each at 0.4 s, 0.8 s and at the end
     assert [row[1] for row in trainer.history] == pytest.approx([0.4, 0.8, 1.2], abs=0.1)
     assert len(lines) == 4
     names = sorted(path.name for path in (tmp_path / "snapshots").iterdir())
@@ -67,7 +68,7 @@ def test_trainer_saves_snapshots_on_schedule(game, tmp_path):
 
 
 def test_training_can_be_resumed(game, tmp_path):
-    assert not Trainer(game, tmp_path).resume()                           # 没有训练现场
+    assert not Trainer(game, tmp_path).resume()                           # no training state
     first = Trainer(game, tmp_path, seed=1)
     first.train(0.5, marks=())
     again = Trainer(game, tmp_path, seed=99)
@@ -95,7 +96,7 @@ def test_exploiter_never_changes_the_frozen_side(game, learned):
     rival.run(300)
     assert json.dumps(learned, sort_keys=True) == before and rival.iterations == 300
     plan = rival.strategy()
-    assert plan and all(len(probs) == 1 for probs in plan.values())       # 每个决策点只做一个动作
+    assert plan and all(len(probs) == 1 for probs in plan.values())       # one action only at each infoset
     for key, probs in plan.items():
         assert next(iter(probs)) in rival.regret[key]
 
@@ -103,16 +104,16 @@ def test_exploiter_never_changes_the_frozen_side(game, learned):
 def test_exploiter_finds_less_to_win_from_a_trained_strategy(game, learned):
     from_random, se = exploit(game, {}, 6000, 6000, seed=1)
     from_trained, _ = exploit(game, learned, 6000, 6000, seed=1)
-    assert se > 0 and from_random > 4                                     # 乱打的一手被赢好几个大盲
+    assert se > 0 and from_random > 4                                     # random play loses several bb per hand
     assert from_trained < from_random / 4
 
 
 def test_duel_swaps_seats_on_every_deal(game, learned):
     rng = random.Random(4)
     mirror, se = duel(game, learned, learned, 3000, rng)
-    assert abs(mirror) < 4 * se                                           # 自己打自己：不输不赢
+    assert abs(mirror) < 4 * se                                           # playing itself: breaks even
     win, se = duel(game, learned, None, 3000, rng)
-    assert win > 4 * se > 0                                               # 打乱打的：显著地赢
+    assert win > 4 * se > 0                                               # against random play: a clear win
     lose, _ = duel(game, None, learned, 3000, rng)
     assert lose < 0
 
@@ -123,13 +124,13 @@ def test_curve_measures_every_snapshot(game, pool, tmp_path):
     pool.save(tmp_path / "pool.bin")
     rows = curve(RULES, K, tmp_path / "bp", tmp_path / "pool.bin", 1500, 1500, workers=1)
     assert [row[0] for row in rows] == [0] + [row[0] for row in trainer.history]
-    assert rows[0][2] > rows[-1][2]                                       # 乱打的比训练过的好针对
+    assert rows[0][2] > rows[-1][2]                                       # random play is easier to exploit than a trained strategy
     saved = json.loads((tmp_path / "bp" / "curve.json").read_text())
     assert saved["rows"] == rows and saved["iterations"] == 1500
     lines = []
     show_curve(tmp_path / "bp", lambda text="": lines.append(text))
-    assert any("没训练" in line for line in lines) and any("█" in line for line in lines)
-    show_curve(tmp_path / "nothing", lines.append)                        # 没量过：什么都不打印，也不报错
+    assert any("Untrained" in line for line in lines) and any("█" in line for line in lines)
+    show_curve(tmp_path / "nothing", lines.append)                        # never measured: prints nothing, raises nothing
 
 
 def test_cli(pool, tmp_path):
@@ -139,21 +140,22 @@ def test_cli(pool, tmp_path):
               "--pool", str(tmp_path / "pool.bin"), *args], out=out)
         return out.getvalue()
 
-    assert "还没有训练过" in run()
+    assert "has not been trained yet" in run()
     with pytest.raises(SystemExit):
-        run("--train", "0.01")                                            # 没有牌池
+        run("--train", "0.01")                                            # no deal pool
     pool.save(tmp_path / "pool.bin")
     with pytest.raises(SystemExit):
-        run("--curve", "100")                                             # 没有快照
+        run("--curve", "100")                                             # no snapshots
     text = run("--train", "0.01")
-    assert "从头开始" in text and "走到过的决策点" in text
+    assert "Starting from scratch" in text and "Infosets reached" in text
     text = run("--train", "0.01", "--curve", "800", "--deals", "500", "--workers", "1")
-    assert "接着上次的练" in text and "被针对时每手输" in text
+    assert "Resuming" in text and "Exploited for" in text
     assert len(list((tmp_path / "bp" / "snapshots").iterdir())) == 2
     text = run()
-    assert "蓝图：满池、全下" in text and "小盲第一个动作：加注" in text and "训练曲线" in text and "b2" in text
+    assert "Blueprint: pot, all-in" in text and "Small blind's first action: raise" in text
+    assert "Training curve" in text and "b2" in text
     text = run("--train", "0.01", "--fresh")
-    assert "从头开始" in text and len(list((tmp_path / "bp" / "snapshots").iterdir())) == 1
+    assert "Starting from scratch" in text and len(list((tmp_path / "bp" / "snapshots").iterdir())) == 1
     assert not (tmp_path / "bp" / "curve.json").exists()
     with pytest.raises(SystemExit):
         main(["--sizes", "xyz"], out=io.StringIO())

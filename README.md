@@ -1,168 +1,170 @@
-# 德州扑克（holdem）
+# Texas hold'em (holdem)
 
-命令行可玩的无限注德州：你对 1~5 个规则机器人，轮到你时给出可选动作、赔率和建议。
-这是“从 0 到 1 做一个德州 AI”的第一阶段：先把引擎和第一代机器人做对，后面在同一个引擎上训练 AI（CFR）。
+[中文](README.zh-CN.md)
 
-全部只用 Python 标准库。
+No-limit Texas hold'em you can play on the command line: you against 1~5 rule-based bots. On your turn it shows the actions you can take, the pot odds and some advice.
+This is Phase 1 of "building a hold'em AI from scratch": first get the engine and the first generation of bots right, then train an AI (CFR) on the same engine.
 
-## 怎么玩
+Everything uses only the Python standard library.
+
+## How to play
 
 ```bash
-pnpm poker                         # 在仓库根目录；等价于 uv run poker
-pnpm poker --bots tl               # 跳过提问：一个紧凶 + 一个松凶
-pnpm poker --bots a                # 单挑蓝图 AI（第三阶段训练出来的，只能一对一）
-pnpm poker:deep play               # 单挑网络 AI（第四阶段，需要 PyTorch；等价于 poker --bots n）
-pnpm poker --seed 7 --fast         # 固定发牌顺序，机器人不停顿
-pnpm poker --help                  # 全部参数（筹码、盲注、关提示、记录目录……）
-pnpm poker:web                     # 网页牌桌，http://localhost:8020（说明见 web/README.md）
+pnpm poker                         # from the repo root; same as uv run poker
+pnpm poker --bots tl               # skip the questions: one tight-aggressive + one loose-aggressive
+pnpm poker --bots a                # heads-up against the Blueprint AI (trained in Phase 3, one-on-one only)
+pnpm poker:deep play               # heads-up against the Network AI (Phase 4, needs PyTorch; same as poker --bots n)
+pnpm poker --seed 7 --fast         # fixed deal order, bots do not pause
+pnpm poker --help                  # all options (chips, blinds, hints off, record directory...)
+pnpm poker:web                     # web table, http://localhost:8020 (see web/README.md)
 ```
 
-网页牌桌的线上地址是 <https://poker.ligangyan.com>：同一份 Python 在浏览器里跑（Pyodide），不用装任何东西。
+The web table is live at <https://poker.ligangyan.com>: the same Python runs in the browser (Pyodide), with nothing to install.
 
-牌局中的命令：
+Commands during a hand:
 
-| 输入 | 作用 |
+| Input | What it does |
 |---|---|
-| `f` | 弃牌 |
-| `c` | 过牌 / 跟注 |
-| `r 12`（或直接 `12`） | 下注 / 加注**到** 12（这一轮的总投入，不是再加 12） |
-| `h` / `p` / `a` | 半池 / 满池 / 全下 |
-| `t` | 开关提示 |
-| `n` / `q` | 重来一局 / 结束 |
+| `f` | Fold |
+| `c` | Check / call |
+| `r 12` (or just `12`) | Bet / raise **to** 12 (your total for this betting round, not 12 more) |
+| `h` / `p` / `a` | Half pot / pot / all-in |
+| `t` | Turn hints on or off |
+| `n` / `q` | New game / quit |
 
-## 规则
+## Rules
 
-- 无限注德州，默认每人 200 筹码、盲注 1/2（100 个大盲），盲注不涨。
-- 单挑时庄家是小盲，翻牌前先行动，翻牌后大盲先行动；多人桌按标准位置。
-- 最小加注 = 上一次完整加注的增量；不足额的全下不重新打开加注。
-- 没人跟的部分退回；全下后按投入分边池；平分时零头给庄家左手边第一个赢家。
-- 没人下注时不能弃牌（免费过牌一定不比弃牌差）。
-- 一局在你输光、赢光所有机器人或输入 `q` 时结束。
+- No-limit hold'em. By default everyone starts with 200 chips and the blinds are 1/2 (100 bb); the blinds do not go up.
+- Heads-up, the button is the small blind and acts first preflop; after the flop the big blind acts first. With more players the standard positions apply.
+- Minimum raise = the size of the last full raise; an all-in for less than that does not reopen the betting.
+- The part of a bet nobody called is returned; after an all-in, side pots are split by how much each player put in; when a pot is split, the odd chip goes to the first winner to the left of the button.
+- You cannot fold when nobody has bet (checking for free is never worse than folding).
+- A game ends when you lose all your chips, win all the bots' chips, or type `q`.
 
-## 提示里的数字
+## The numbers in the hints
 
-- **赔率 / 至少要多少胜率**：`需跟 ÷ (底池 + 需跟)`。底池 18、需跟 6 → 至少 25%。
-- **估算胜率**：把没发的公共牌和对手的底牌随机补齐 4000 次，看赢几次。
-  它假设对手拿的是**随机牌**，所以对手下重注时实际胜率更低——建议那一行会考虑这一点，数字本身不会。
-- **跟注期望**：`胜率 × (底池 + 需跟) − 需跟`，正数表示跟注长期比弃牌多赚。
-- **下一张能改进**：还没出现的牌里，哪些能让你的牌型升一档（只算靠你手牌的改进）。
+- **Pot odds / the equity you need at least**: `to call ÷ (pot + to call)`. Pot 18, 6 to call → at least 25%.
+- **Estimated equity**: fill in the undealt board cards and the opponents' hole cards at random 4000 times and count how often you win.
+  It assumes the opponents hold **random cards**, so when an opponent bets big your real equity is lower. The advice line takes this into account; the number itself does not.
+- **EV of calling**: `equity × (pot + to call) − to call`. A positive number means calling earns more than folding in the long run.
+- **The next card can improve it to**: of the cards not yet seen, which ones move your hand up one hand category (only improvements that use your hole cards count).
 
-## 机器人（第一代）
+## Bots (first generation)
 
-不学习，每次决定只做一件事：估算胜率，和底池赔率比。三种性格是同一段代码的不同参数（`bots.py` 的 `STYLES`）：
+They do not learn. Every decision does just one thing: estimate equity and compare it with the pot odds. The three styles are the same code with different parameters (`STYLES` in `bots.py`):
 
-| 性格 | 特点 |
+| Style | What it is like |
 |---|---|
-| `c` 爱跟注 | 很少弃牌，很少加注 |
-| `t` 紧凶 | 翻牌前扔掉差牌，有牌就加注，尊重对手的重注 |
-| `l` 松凶 | 玩的牌多，爱加注，会诈唬 |
+| `c` Calling station | Rarely folds, rarely raises |
+| `t` Tight-aggressive | Throws away bad hands preflop, raises when it has a hand, respects big bets from opponents |
+| `l` Loose-aggressive | Plays many hands, likes to raise, bluffs |
 
-单挑各打 3000 手（每手都从 200 筹码开始）的结果，数字是行玩家平均每手赢多少筹码：
+Results of 3000 heads-up hands each (every hand starts from 200 chips). The number is how many chips the row player wins per hand on average:
 
-| | 对随机乱打 | 对爱跟注 | 对松凶 |
+| | vs Random | vs Calling station | vs Loose-aggressive |
 |---|---|---|---|
-| 爱跟注 | +9.8 | | |
-| 紧凶 | +7.5 | +3.4 | +2.9 |
-| 松凶 | +10.6 | +4.5 | |
+| Calling station | +9.8 | | |
+| Tight-aggressive | +7.5 | +3.4 | +2.9 |
+| Loose-aggressive | +10.6 | +4.5 | |
 
-## 代码结构
+## Code layout
 
 ```text
 src/holdem/
-  cards.py   牌和牌力比较：evaluate() 把 5~7 张牌压成一个可比较的整数
-  game.py    引擎：发牌、下注轮、边池、结算。不打印、不读输入
-  odds.py    蒙特卡洛胜率、底池赔率、听牌、建议
-  bots.py    三种性格的规则机器人 + 压测用的随机机器人
-  cli.py     命令行：只负责显示和读输入
-  toy/       第二、三阶段：小游戏和上面的算法（见下面）
-  preflop.py 第三阶段：169 类起手牌和翻前胜率表（表在 data/preflop_equity.json）
-  betting.py 第三阶段：下注抽象（只管下注、不管牌的下注树）
-  hunl.py    第三阶段：缩小版单挑无限注德州（真牌 + 下注树，按小游戏的通用接口写）
-  abstraction.py 第三阶段：牌的抽象（牌力、分档线、预先发好的牌池、接上分档的缩小版德州）
-  blueprint.py 第三阶段：训练蓝图（按时间训练、快照、接着练、专门针对它的对手当量尺）
-  agent.py   第三阶段：蓝图机器人（真牌桌的局面 ↔ 蓝图里的决策点），和规则机器人一样只实现 act(view)；
-             找位置、变回筹码的部分在 TreeBot 里，网络机器人也用它
-  arena.py   第三阶段：对打场（两个机器人在真引擎上单挑，重复牌局，统计显著性）
-  deep/      第四阶段：需要 PyTorch 的模块都在这里（uv run --group ml）
-    strength.py  第 1 步：看牌猜牌力的网络（数据、两种网络、训练循环、在没见过的牌上验证）
-    cfr.py       第 2 步：Deep CFR 的最小版（决策点编码、样本池、遗憾网络、打法网络），只依赖 toy/base.py 的接口
-    pushfold.py  第 3 步：全下或弃牌，发真牌（1326 种两张牌，不并成 169 类）；看牌的编码器和两种网络；真牌版的可剥削度
-    hunl.py      第 4 步：德州的决策点（真牌 + 动作串）变成网络的输入；先教会看牌；网络和表格 AI 同桌对打；量速度
-    train.py     第 5 步：正式训练（按时间、可接着练）；模型的保存和读取；两把量尺（和表格 AI 对打的曲线、专门针对它的对手）
-    agent.py     第 6 步：网络机器人（和蓝图机器人共用 TreeBot，只把“查表”换成“问网络”）；模型在 data/policy.pt
+  cards.py   Cards and hand strength comparison: evaluate() squeezes 5~7 cards into one comparable integer
+  game.py    Engine: dealing, betting rounds, side pots, payouts. Prints nothing, reads no input
+  odds.py    Monte Carlo equity, pot odds, draws, advice
+  bots.py    Rule-based bots in three styles + a random bot for stress tests
+  cli.py     Command line: only displays things and reads input
+  toy/       Phases 2 and 3: small games and the algorithms on them (see below)
+  preflop.py Phase 3: the 169 classes of starting hands and the preflop equity table (the table is in data/preflop_equity.json)
+  betting.py Phase 3: betting abstraction (a betting tree that only knows about bets, not cards)
+  hunl.py    Phase 3: scaled-down heads-up no-limit hold'em (real cards + betting tree, written to the small games' common interface)
+  abstraction.py Phase 3: card abstraction (hand strength, bucket cut lines, a deal pool dealt in advance, the scaled-down hold'em with buckets plugged in)
+  blueprint.py Phase 3: blueprint training (train by time, snapshots, resume, an exploiter as the yardstick)
+  agent.py   Phase 3: blueprint bot (a spot at the real table ↔ an infoset in the blueprint); like the rule-based bots it only implements act(view);
+             the parts that find the position and turn actions back into chips live in TreeBot, which the network bot uses too
+  arena.py   Phase 3: arena (two bots play heads-up on the real engine, duplicate deals, statistical significance)
+  deep/      Phase 4: every module that needs PyTorch is here (uv run --group ml)
+    strength.py  Step 1: a network that looks at cards and guesses hand strength (data, two networks, training loop, checking on unseen cards)
+    cfr.py       Step 2: minimal Deep CFR (infoset encoding, sample memory, regret network, policy network); depends only on the toy/base.py interface
+    pushfold.py  Step 3: push/fold with real cards (1326 two-card hands, not merged into 169 classes); card encoders and two networks; exploitability for real cards
+    hunl.py      Step 4: a hold'em infoset (real cards + action string) becomes the network's input; teach it to read cards first; network and tabular AI play at the same table; measure speed
+    train.py     Step 5: the real training run (by time, resumable); saving and loading models; two yardsticks (the curve against the tabular AI, an exploiter)
+    agent.py     Step 6: network bot (shares TreeBot with the blueprint bot, only swaps "look up the table" for "ask the network"); the model is in data/policy.pt
 ```
 
-人、机器人和以后的 AI 走同一个接口：
+The human, the bots and the later AIs all go through the same interface:
 
 ```python
 while not game.hand_over:
-    view = game.view(game.to_act)   # 只含这个座位看得到的信息
-    game.apply(player.act(view))    # 校验并推进
+    view = game.view(game.to_act)   # only what this seat can see
+    game.apply(player.act(view))    # validate and advance
 ```
 
-两条要守住的规矩，都有测试：
+Two rules that must hold, both covered by tests:
 
-1. **不偷看**：机器人和提示只拿得到 `View`，里面没有别人的底牌和还没发的牌
-   （`test_bot_and_hint_cannot_see_hidden_cards`：把对手底牌换掉，决定和提示必须一模一样）。
-2. **筹码守恒**：随机乱打 1 万手（2 / 3 / 6 人），每手筹码总数不变、都能打完（`test_soak_random_play`）。
+1. **No peeking**: bots and hints only get a `View`, which has no one else's hole cards and no undealt cards
+   (`test_bot_and_hint_cannot_see_hidden_cards`: swap the opponent's hole cards, and the decision and the hint must be exactly the same).
+2. **Chips are conserved**: 10K hands of random play (2 / 3 / 6 players), the total number of chips never changes and every hand finishes (`test_soak_random_play`).
 
-## 第二阶段：在小游戏上学 CFR（完成）
+## Phase 2: learning CFR on small games (done)
 
-德州太大，算法写错了看不出来。所以先在小到能把整棵树走完的扑克上学会 CFR、对上理论答案，再放大。
+Hold'em is too big: if the algorithm is wrong, you cannot tell. So first learn CFR on poker games small enough to walk the whole tree, match the known theoretical answers, and only then scale up.
 
-| 步骤 | 内容 | 状态 |
+| Step | What | Status |
 |---|---|---|
-| 1 | Kuhn 扑克的规则、12 个决策点、命令行可玩 | 完成 |
-| 2 | 量尺：可剥削度（最会针对你的对手每手能赢你多少） | 完成 |
-| 3 | CFR 自己和自己打，收敛到最优解 | 完成 |
-| 4 | 看懂学到的策略，画收敛曲线 | 完成 |
-| 5 | Leduc 扑克（6 张牌、两轮下注），CFR 代码不改 | 完成 |
+| 1 | Kuhn poker rules, 12 infosets, playable on the command line | Done |
+| 2 | The yardstick: exploitability (how much the opponent who exploits you best can win from you per hand) | Done |
+| 3 | CFR plays against itself and converges to the optimal solution | Done |
+| 4 | Understand the learned strategy, plot the convergence curve | Done |
+| 5 | Leduc poker (6 cards, two betting rounds), CFR code unchanged | Done |
 
 ```bash
-pnpm poker:kuhn --list              # 列出 12 个决策点
-pnpm poker:kuhn                     # 和乱打的对手玩
-pnpm poker:kuhn --opponent answer   # 和教科书最优解玩
-pnpm poker:kuhn --measure           # 量几套策略的可剥削度
-pnpm poker:kuhn --measure honest    # 再看最会针对“老实人”的打法
-pnpm poker:kuhn --train             # 用 CFR 训练 10 万轮（约 3 秒），存下学到的策略
-pnpm poker:kuhn --opponent cfr      # 和 CFR 学出来的策略玩
-pnpm poker:kuhn --show              # 看它学到了什么：和教科书对照、诈唬实验、训练曲线
+pnpm poker:kuhn --list              # list the 12 infosets
+pnpm poker:kuhn                     # play against a random opponent
+pnpm poker:kuhn --opponent answer   # play against the textbook optimal solution
+pnpm poker:kuhn --measure           # measure the exploitability of a few strategies
+pnpm poker:kuhn --measure honest    # also show the strategy that best exploits "honest"
+pnpm poker:kuhn --train             # train with CFR for 100K iterations (about 3 seconds), save the learned strategy
+pnpm poker:kuhn --opponent cfr      # play against the strategy CFR learned
+pnpm poker:kuhn --show              # see what it learned: comparison with the textbook, bluffing experiment, training curve
 
-pnpm poker:leduc --list             # 同样的命令换成 Leduc：288 个决策点，默认只列第一轮的 18 个
-pnpm poker:leduc --list --all       # 列出全部
-pnpm poker:leduc --measure          # 乱打 / 疯子 / 跟注站 的可剥削度
-pnpm poker:leduc --train            # 用 CFR 训练 1 万轮（约 17 秒）
-pnpm poker:leduc --show             # 第一轮的打法、翻出公共牌后的打法、训练曲线
-pnpm poker:leduc --opponent cfr     # 和学出来的策略玩
+pnpm poker:leduc --list             # the same commands for Leduc: 288 infosets, by default only the 18 of the first round are listed
+pnpm poker:leduc --list --all       # list all of them
+pnpm poker:leduc --measure          # exploitability of random / maniac / calling station
+pnpm poker:leduc --train            # train with CFR for 10K iterations (about 17 seconds)
+pnpm poker:leduc --show             # first-round strategy, strategy after the board card is turned, training curve
+pnpm poker:leduc --opponent cfr     # play against the learned strategy
 ```
 
-**Kuhn 扑克**：3 张牌 J < Q < K，每人 1 张，各放 1 个底注，只有一轮下注、每次只能下 1 个。
-没人下注摊牌赢 1，下注被跟后摊牌赢 2，弃牌的人输 1。它是最小的、仍然需要诈唬的扑克。
+**Kuhn poker**: 3 cards J < Q < K, 1 card each, each player antes 1, a single betting round, and every bet is exactly 1.
+If nobody bets, the showdown winner wins 1; after a bet is called, the showdown winner wins 2; a player who folds loses 1. It is the smallest poker game that still needs bluffing.
 
-**决策点（infoset）**：轮到某人时他看得到的全部信息 = 自己的牌 + 之前公开的动作，写成 `K:xb`
-（拿 K，先手过牌 x、后手下注 b）。对手的牌不同但自己看到的一样，就是同一个决策点，只能用同一套打法。
-Kuhn 一共 12 个：先手 6 个，后手 6 个。
+**Infoset (decision point)**: everything a player can see when it is their turn = their own card + the public actions so far, written as `K:xb`
+(holding K, the first player checks x, the second player bets b). If the opponent's card differs but what you see is the same, it is the same infoset, and you can only use one strategy there.
+Kuhn has 12 in total: 6 for the first player, 6 for the second.
 
-`toy/base.py` 定义了小游戏的通用接口（`root / player / chance / actions / next / payoff / infoset`），
-后面的 CFR 和可剥削度只依赖这个接口，换成 Leduc 不用改算法。
+`toy/base.py` defines the common interface for small games (`root / player / chance / actions / next / payoff / infoset`).
+The CFR and exploitability code that follows depends only on this interface, so switching to Leduc needs no change to the algorithms.
 
-**可剥削度（`toy/exploit.py`）**：对手看过你的整张策略表后，用最克制你的打法（最佳应对），平均每手赢你多少。
-越小越好，0 就是纳什均衡。以后每个 AI 都用这一个数字衡量，不用靠对打几万手看运气。
+**Exploitability (`toy/exploit.py`)**: after the opponent has read your whole strategy table, they use the strategy that beats you most (the best response); exploitability is how much they win from you per hand on average.
+Smaller is better, and 0 is a Nash equilibrium. From now on every AI is measured with this one number, instead of playing tens of thousands of hands and trusting luck.
 
-| 策略 | 可剥削度 |
+| Strategy | Exploitability |
 |---|---|
-| 乱打：每个动作一半一半 | 0.458 |
-| 疯子：永远下注，永远跟注 | 0.333 |
-| 老实人：只有拿 K 才下注、才跟注 | 0.250 |
-| 教科书最优解 | 0.000 |
+| Random: every action half and half | 0.458 |
+| Maniac: always bet, always call | 0.333 |
+| Honest: bet and call only with K | 0.250 |
+| Textbook optimal solution | 0.000 |
 
-量尺本身的验证（`tests/test_exploit.py`）：最佳应对和“把 64 种固定打法全试一遍”的结果一致；乱打的 11/24 是公开的已知值。
+Checking the yardstick itself (`tests/test_exploit.py`): the best response matches the result of "trying all 64 fixed strategies one by one"; 11/24 for random play is a published, known value.
 
-**CFR（`toy/cfr.py`）**：从乱打开始自己和自己打。每一轮在每个决策点算“每个动作比现在的打法多赚多少”，
-这个差叫遗憾，累加起来；下一轮按正的遗憾的比例出动作（越后悔没做的越常做）。
-每一轮的打法会来回摆动，收敛到最优解的是所有轮次的**平均打法**。
+**CFR (`toy/cfr.py`)**: starts from random play and plays against itself. In every iteration, at every infoset, it works out "how much more each action would have earned than the current strategy".
+That difference is called regret, and it is added up; in the next iteration actions are played in proportion to their positive regret (the more you regret not doing something, the more often you do it).
+The strategy of each single iteration swings back and forth; what converges to the optimal solution is the **average strategy** over all iterations.
 
-| 轮数 | 可剥削度 | 先手平均每手 |
+| Iterations | Exploitability | First player's average per hand |
 |---|---|---|
 | 1 | 0.45833 | +0.12500 |
 | 10 | 0.09621 | −0.03519 |
@@ -171,53 +173,53 @@ Kuhn 一共 12 个：先手 6 个，后手 6 个。
 | 10000 | 0.00232 | −0.05555 |
 | 100000 | 0.00068 | −0.05555 |
 
-理论值是先手每手输 1/18 ≈ 0.05556。没人教它，学出来的形状和教科书一致：先手拿 J 约 20% 的时候诈唬，
-拿 K 下注的频率是它的 3 倍；后手拿 J 在对手过牌后 1/3 的时候诈唬（`tests/test_cfr.py`）。
-这是最基础的 CFR，误差大约按 1/√轮数 下降，要再小 10 倍得多跑 100 倍。
-训练结果存在 `data/strategies/kuhn-cfr.json`（不进 git）。
+The theoretical value is that the first player loses 1/18 ≈ 0.05556 per hand. Nobody taught it, yet the shape it learned matches the textbook: the first player bluffs with J about 20% of the time
+and bets K 3 times as often as that; the second player with J bluffs 1/3 of the time after the opponent checks (`tests/test_cfr.py`).
+This is the most basic CFR. The error falls roughly as 1/√iterations, so making it 10 times smaller takes 100 times as many iterations.
+The training result is saved in `data/strategies/kuhn-cfr.json` (not in git).
 
-**为什么诈唬正好是 1/3**（`--show` 里的实验）：对手下注 1 后底池是 3，你跟注要补 1，至少要 25% 胜率。
-后手拿 K 总下注、拿 J 有 1/3 下注，所以他的下注里诈唬正好占 (1/3) ÷ (1 + 1/3) = 25%：你拿 Q 跟不跟都一样。
-把 1/3 换成别的数，可剥削度立刻大于 0：诈唬太少（0% → 0.056）对手拿 Q 永远弃牌，诈唬太多（100% → 0.111）对手永远跟注。
+**Why the bluff is exactly 1/3** (the experiment in `--show`): after the opponent bets 1 the pot is 3, you must add 1 to call, so you need at least 25% equity.
+The second player always bets K and bets J 1/3 of the time, so bluffs make up exactly (1/3) ÷ (1 + 1/3) = 25% of their bets: with Q, calling and folding are worth the same to you.
+Replace 1/3 with any other number and exploitability is above 0 at once: bluff too little (0% → 0.056) and the opponent always folds Q; bluff too much (100% → 0.111) and the opponent always calls.
 
-**每一轮的打法不收敛，平均打法才收敛**：训练到 1000 轮以后，“后手拿 J 这一轮诈唬多少”仍在 0 和 1 之间来回摆，
-而平均值稳在 1/3 附近（`test_each_round_swings_but_the_average_settles`）。所以结果要取 `average()`。
+**The strategy of each iteration does not converge; the average strategy does**: after 1000 iterations of training, "how often the second player bluffs with J in this iteration" still swings between 0 and 1,
+while the average stays close to 1/3 (`test_each_round_swings_but_the_average_settles`). So the result must be taken from `average()`.
 
-规则写对的证据（`tests/test_kuhn.py`）：按教科书最优解打，先手平均每手正好输 1/18；两边都乱打时先手每手赢 1/8。
+Evidence that the rules are right (`tests/test_kuhn.py`): playing the textbook optimal solution, the first player loses exactly 1/18 per hand on average; when both sides play at random, the first player wins 1/8 per hand.
 
-## 牌局记录
+## Hand records
 
-每打完一手往 `data/hands/<开始时间>.jsonl` 追加一行（不进 git），内容是 `Game.record()`：
-起始筹码、所有人的底牌、公共牌、每个动作、每个池的赢家和每人的净输赢。以后复盘和训练都用它。
+After every hand one line is appended to `data/hands/<start time>.jsonl` (not in git). Its content is `Game.record()`:
+starting stacks, everyone's hole cards, the board, every action, the winners of each pot and each player's net result. Later review and training both use it.
 
-## 测试
+## Tests
 
 ```bash
 pnpm test:poker
 ```
 
-### Leduc 扑克（`toy/leduc.py`）
+### Leduc poker (`toy/leduc.py`)
 
-比 Kuhn 大一号，已经有德州的骨架：两轮下注、一张公共牌、可以加注。
+One size up from Kuhn, and it already has the skeleton of hold'em: two betting rounds, one board card, and raising.
 
-- 6 张牌：J、Q、K 各两张。每人 1 张底牌，各放 1 个底注。
-- 第一轮每次下 2，然后翻 1 张公共牌，第二轮每次下 4；每轮最多下注一次、加注一次。
-- 摊牌：底牌和公共牌成对的赢；都没成对比大小；底牌相同平分。
+- 6 cards: two each of J, Q, K. Each player gets 1 hole card and antes 1.
+- Bets are 2 in the first round, then 1 board card is turned, and bets are 4 in the second round; at most one bet and one raise per round.
+- Showdown: a hole card that pairs the board card wins; if nobody pairs, the higher card wins; equal hole cards split the pot.
 
-和 Kuhn 最大的不同是**牌的强弱会变**：拿 J 本来最小，公共牌翻出 J 就成了最大。
+The biggest difference from Kuhn is that **the strength of a card changes**: J starts out as the lowest, but if the board card is a J it becomes the best.
 
 | | Kuhn | Leduc |
 |---|---|---|
-| 决策点 | 12 | 288（把 6 张牌当成各不相同来数是 936） |
-| 结局 | 30 | 1116 |
-| 一手最多输赢 | 2 | 13 |
-| 乱打的可剥削度 | 0.458 | 2.374 |
-| 最优解下先手每手 | −1/18 ≈ −0.056 | 约 −0.086 |
+| Infosets | 12 | 288 (936 if the 6 cards are counted as all different) |
+| Outcomes | 30 | 1116 |
+| Most won or lost in a hand | 2 | 13 |
+| Exploitability of random play | 0.458 | 2.374 |
+| First player per hand at the optimal solution | −1/18 ≈ −0.056 | about −0.086 |
 
-这一步的重点：`cfr.py`、`exploit.py`、`base.py` **一行没改**（`test_cfr_and_yardstick_know_nothing_about_leduc`），
-只是按同一个接口写了 Leduc 的规则，就直接训练出来了。
+The point of this step: `cfr.py`, `exploit.py` and `base.py` were **not changed by a single line** (`test_cfr_and_yardstick_know_nothing_about_leduc`).
+Leduc's rules were just written to the same interface, and training worked right away.
 
-| 轮数 | 可剥削度 | 先手平均每手 |
+| Iterations | Exploitability | First player's average per hand |
 |---|---|---|
 | 1 | 2.37361 | −0.07813 |
 | 10 | 0.92702 | −0.03676 |
@@ -226,671 +228,671 @@ pnpm test:poker
 | 10000 | 0.01070 | −0.08763 |
 | 40000 | 0.00510 | −0.08680 |
 
-学到的东西（`pnpm poker:leduc --show`）：成对后 84% 的时候主动下注或加注、从不弃牌；没成对时牌越小弃得越多；
-没成对的 J 下注反而比 Q 多（诈唬）；成对后常常先过牌、等对手下注再加注（埋伏）。这些都没人教。
+What it learned (`pnpm poker:leduc --show`): with a pair it bets or raises 84% of the time and never folds; without a pair, the lower the card the more it folds;
+an unpaired J bets more than a Q does (bluffing); with a pair it often checks first and raises after the opponent bets (trapping). Nobody taught it any of this.
 
-规则写对的证据（`tests/test_leduc.py`）：16 种结局的输赢逐个核对；状态里只记点数的简化写法，
-和“把 6 张牌当成各不相同、120 种发法全走一遍”算出的结果一致；乱打的可剥削度 2.3736 等于公开数值（4.747 的一半，那边是两个座位相加）。
+Evidence that the rules are right (`tests/test_leduc.py`): the results of 16 outcomes are checked one by one; the simplified state that only records ranks
+gives the same result as "treating the 6 cards as all different and walking all 120 deals"; the exploitability of random play, 2.3736, equals the published value (half of 4.747, which adds the two seats together).
 
-### 放大到德州之前要知道的
+### What to know before scaling up to hold'em
 
-1 万轮 Leduc 要 17 秒，因为每一轮都把整棵树走一遍。单挑无限注德州的决策点多到天文数字，整棵树走不完，
-所以下一阶段需要两样新东西：**抽象**（把相近的牌、相近的下注额并成一类）和**抽样**（MCCFR：每轮只走树的一小部分）。
+10K iterations of Leduc take 17 seconds, because every iteration walks the whole tree. Heads-up no-limit hold'em has an astronomical number of infosets and the whole tree cannot be walked,
+so the next phase needs two new things: **abstraction** (merging similar cards and similar bet sizes into one class) and **sampling** (MCCFR: each iteration walks only a small part of the tree).
 
-## 第三阶段：放大到单挑无限注德州（完成）
+## Phase 3: scaling up to heads-up no-limit hold'em (done)
 
-目标：一个能接进第一阶段命令行、和三种规则机器人对打并赢下来的单挑无限注德州 AI（100 个大盲，策略仍是一张表，不用神经网络）。
-思路：真实的德州太大 → 缩小成算得动的版本（抽象）→ 在缩小版上用抽样的 CFR 训练 → 把策略接回真实牌桌。
+Goal: a heads-up no-limit hold'em AI that plugs into the Phase 1 command line, plays the three rule-based bots and beats them (100 bb; the strategy is still a table, no neural network).
+The idea: real hold'em is too big → shrink it to a version we can compute (abstraction) → train on the scaled-down version with sampled CFR → plug the strategy back into the real table.
 
-| 步骤 | 内容 | 怎么算做完 | 状态 |
+| Step | What | When it counts as done | Status |
 |---|---|---|---|
-| 1 | 抽样的 CFR（MCCFR）：每轮只走树的一小部分 | 在 Leduc 上用可剥削度验证；树变大后同样时间比原版好 | 完成 |
-| 2 | 第一个真正的德州问题：短筹码翻前“全下或弃牌” | 学出 13×13 的起手牌表，和公开的答案表对照 | 完成 |
-| 3 | 下注抽象：每次只允许弃牌、跟注、半池、满池、全下 | 缩小版德州按 `base.py` 的接口走完一手，数出树有多大 | 完成 |
-| 4 | 牌的抽象：翻前 169 类，翻后按胜率分档 | 能看到哪些牌被并成一类，决策点降到算得动的量级 | 完成 |
-| 5 | 在缩小版上训练，存下策略表 | 训练曲线稳定下降，策略能保存和读取 | 完成 |
-| 6 | 接回命令行，作为新的对手 | 对三种规则机器人各打几万手，统计上显著赢 | 完成 |
+| 1 | Sampled CFR (MCCFR): each iteration walks only a small part of the tree | Verified on Leduc with exploitability; on a bigger tree it beats the original in the same time | Done |
+| 2 | The first real hold'em problem: short-stack preflop "push/fold" | Learns a 13×13 starting hand chart and compares it with the published answer chart | Done |
+| 3 | Betting abstraction: only fold, call, half pot, pot and all-in are allowed | The scaled-down hold'em plays a full hand through the `base.py` interface; count how big the tree is | Done |
+| 4 | Card abstraction: 169 classes preflop, buckets by equity after the flop | You can see which hands get merged into one class; infosets drop to a size we can compute | Done |
+| 5 | Train on the scaled-down version and save the strategy table | The training curve falls steadily; the strategy can be saved and loaded | Done |
+| 6 | Plug it back into the command line as a new opponent | Play tens of thousands of hands against each of the three rule-based bots and win with statistical significance | Done |
 
-第 6 步的量尺会换：缩小后的德州仍然大到算不出可剥削度，只能实打，看平均每手赢多少和这个数有多可靠。
-用 PyTorch 的 Deep CFR（用网络代替这张表）留在第四阶段。
+The yardstick changes in step 6: even the scaled-down hold'em is too big to compute exploitability, so we can only play it out and look at the average win per hand and how reliable that number is.
+Deep CFR with PyTorch (a network in place of this table) is left for Phase 4.
 
-### 第 1 步：抽样的 CFR（`toy/mccfr.py`）
+### Step 1: sampled CFR (`toy/mccfr.py`)
 
 ```bash
-pnpm poker:leduc --train --algo mccfr      # 用抽样的 CFR 训练 50 万轮（约 20 秒）
-pnpm poker:leduc --show --algo mccfr       # 看它学到了什么
+pnpm poker:leduc --train --algo mccfr      # train with sampled CFR for 500K iterations (about 20 seconds)
+pnpm poker:leduc --show --algo mccfr       # see what it learned
 pnpm poker:leduc --opponent cfr --algo mccfr
-pnpm poker:leduc --race 20                 # 两种算法各跑 20 秒，比同样时间谁的可剥削度低
-pnpm poker:leduc --deck 13 --race 20       # 换成 13 种点数的大树再比一次
+pnpm poker:leduc --race 20                 # run both algorithms for 20 seconds each and compare whose exploitability is lower in the same time
+pnpm poker:leduc --deck 13 --race 20       # compare again on the big tree with 13 ranks
 ```
 
-原版 CFR 每一轮把整棵树走一遍。抽样版（外部抽样）轮流让两个玩家当“学习的人”，走法是：
+The original CFR walks the whole tree in every iteration. The sampled version (external sampling) lets the two players take turns being "the learner", and walks like this:
 
-- 轮到**发牌**：只抽一种发法往下走；
-- 轮到**对手**：按他这一轮的打法抽一个动作往下走，顺手把他的打法记进累计打法；
-- 轮到**学习的人**：每个动作都试一遍，才知道“换个动作会多赚多少”（遗憾）。
+- at a **deal**: sample just one deal and go on;
+- at the **opponent's** turn: sample one action from their strategy for this iteration and go on, adding their strategy to the cumulative strategy on the way;
+- at the **learner's** turn: try every action, because only then do you know "how much more another action would have earned" (the regret).
 
-一轮看到的只是一次抽样，有运气成分；但抽样是公平的，轮数多了运气抵消，平均打法照样收敛到最优解。
-另一个不同：遗憾表是走到哪建到哪，不用事先把所有决策点数一遍（德州数不过来）。
+One iteration sees only one sample, so luck is involved; but the sampling is fair, the luck cancels out over many iterations, and the average strategy still converges to the optimal solution.
+One more difference: the regret table is built as the walk reaches each place, so there is no need to count all the infosets in advance (in hold'em they cannot be counted).
 
-在 Leduc 上验证（50 万轮，约 20 秒）：可剥削度 2.37 → 0.022，先手平均每手 −0.088（理论值约 −0.0856）。
+Verified on Leduc (500K iterations, about 20 seconds): exploitability 2.37 → 0.022, first player's average per hand −0.088 (theoretical value about −0.0856).
 
-**每轮便宜了，但小树上并不更快。** 为了看树变大以后的情况，`Leduc(cards=...)` 可以把牌换成 6 种、13 种点数
-（规则不变，仍是每种两张；默认的 3 种点数行为不变）。同一台机器、各跑 20 秒：
+**Each iteration is cheaper, but on a small tree it is not faster.** To see what happens as the tree grows, `Leduc(cards=...)` can switch the deck to 6 or 13 ranks
+(same rules, still two cards of each rank; the default 3 ranks behave as before). Same machine, 20 seconds each:
 
-| 牌 | 树的局面数 | 原版每轮走 | 抽样版每轮走 | 原版 20 秒 | 抽样版 20 秒 |
+| Deck | States in the tree | Original walks per iteration | Sampled walks per iteration | Original, 20 seconds | Sampled, 20 seconds |
 |---|---|---|---|---|---|
-| 3 种点数 | 1936 | 1936 | 43 | **0.0096** | 0.0223 |
-| 6 种点数 | 16291 | 16291 | 35 | 0.0186 | 0.0195 |
-| 13 种点数 | 166336 | 166336 | 33 | 0.1032 | **0.0385** |
+| 3 ranks | 1936 | 1936 | 43 | **0.0096** | 0.0223 |
+| 6 ranks | 16291 | 16291 | 35 | 0.0186 | 0.0195 |
+| 13 ranks | 166336 | 166336 | 33 | 0.1032 | **0.0385** |
 
-树大了 86 倍，原版每轮的花费跟着涨 86 倍，20 秒只够跑 142 轮；抽样版每轮的花费不变（只取决于一手牌有多深、
-自己有几个动作可选），照样跑 56 万轮。德州的树比这大天文数字倍，原版一轮都走不完，所以只能抽样。
+The tree is 86 times bigger, the original's cost per iteration goes up 86 times with it, and 20 seconds is only enough for 142 iterations; the sampled version's cost per iteration stays the same (it depends only on how deep a hand goes
+and how many actions you have to choose from), so it still runs 560K iterations. The hold'em tree is astronomically bigger than this, and the original could not finish even one iteration, so sampling is the only way.
 
-顺便量出的速度：纯 Python 每秒走约 100 万个局面。这是估第 5 步训练时间的依据（德州的每个局面会更贵，因为要比牌、查分档）。
+A speed measured along the way: pure Python walks about 1M states per second. This is the basis for estimating the training time in step 5 (each state in hold'em will cost more, because hands must be compared and buckets looked up).
 
-证据在 `tests/test_mccfr.py`：Kuhn 上学出 1/3 诈唬、先手 −1/18；Leduc 上可剥削度随轮数下降；
-一轮只碰到一小部分决策点；牌从 3 种加到 13 种，每轮走的局面数不涨；换牌后的发牌概率和“每张牌各不相同、逐手发出来”的算法一致。
+The evidence is in `tests/test_mccfr.py`: on Kuhn it learns the 1/3 bluff and −1/18 for the first player; on Leduc exploitability falls with the number of iterations;
+one iteration touches only a small part of the infosets; going from 3 to 13 ranks, the number of states walked per iteration does not grow; the deal probabilities with the new decks match an algorithm where "every card is different and hands are dealt one by one".
 
-### 第 2 步：全下或弃牌（`preflop.py`、`toy/pushfold.py`）
+### Step 2: push/fold (`preflop.py`, `toy/pushfold.py`)
 
 ```bash
-pnpm poker:pushfold --list                     # 338 个决策点，排成 13×13
-pnpm poker:pushfold --train --algo mccfr       # 每人 10 个大盲，抽样 CFR 500 万轮（约 20 秒）
-pnpm poker:pushfold --show --algo mccfr        # 两张 13×13 的表，再和公开答案对照
-pnpm poker:pushfold --measure maniac           # 最会针对“什么牌都全下”的打法
-pnpm poker:pushfold --train --algo mccfr --stack 20    # 换成 20 个大盲（--show 时也带上 --stack 20）
-uv run python -m holdem.preflop AKs QQ         # 查两类牌全下到底的胜率（在仓库根目录运行）
+pnpm poker:pushfold --list                     # 338 infosets, laid out as 13×13
+pnpm poker:pushfold --train --algo mccfr       # 10 bb each, sampled CFR for 5M iterations (about 20 seconds)
+pnpm poker:pushfold --show --algo mccfr        # two 13×13 charts, then a comparison with the published answer
+pnpm poker:pushfold --measure maniac           # the strategy that best exploits "all-in with any hand"
+pnpm poker:pushfold --train --algo mccfr --stack 20    # switch to 20 bb (also pass --stack 20 with --show)
+uv run python -m holdem.preflop AKs QQ         # look up the all-in equity between two hand classes (run from the repo root)
 ```
 
-第一个用真牌的德州问题。单挑，每人 10 个大盲：小盲（先手）只能全下或弃牌，小盲全下后大盲只能跟注或弃牌。
-筹码很短时真实的单挑差不多就是这么打的，而且它小到能精确求解，公开资料里有答案。
+The first hold'em problem that uses real cards. Heads-up, 10 bb each: the small blind (first to act) can only go all-in or fold, and after the small blind goes all-in the big blind can only call or fold.
+With very short stacks, real heads-up play is close to this, and it is small enough to solve exactly; published sources have the answer.
 
-**169 类起手牌（`preflop.py`）**：两张牌有 1326 种，但翻前花色本身没有大小，只有“是不是同花”有意义，
-所以能无损地并成 169 类：13 种对子、78 种同花（AKs）、78 种不同花（AKo）。这是德州的第一种牌的抽象，一点信息都不丢。
+**The 169 classes of starting hands (`preflop.py`)**: there are 1326 two-card hands, but preflop the suits themselves have no ranking and only "suited or not" matters,
+so they can be merged without loss into 169 classes: 13 pairs, 78 suited (AKs) and 78 offsuit (AKo). This is the first card abstraction in hold'em, and it loses no information at all.
 
-**翻前胜率表**：任意两类牌全下到底，谁赢多少。用第一阶段的比牌器做蒙特卡洛，每对 10 万次，共 14196 对，
-10 个核跑了约 10 分钟，结果存在 `src/holdem/data/preflop_equity.json`（进 git，每格误差约 0.15 个百分点）。
-重新生成：`uv run python -m holdem.preflop --build`。几个人人都背的数对得上：AA 对 KK 82%，AKs 对 QQ 46%，
-AA 对随机牌 85.2%，72o 对随机牌 34.6%（`tests/test_preflop.py`）。
+**The preflop equity table**: for any two hand classes all-in to the end, who wins how often. Monte Carlo with the Phase 1 hand evaluator, 100K runs per pair, 14196 pairs in all;
+it took about 10 minutes on 10 cores, and the result is saved in `src/holdem/data/preflop_equity.json` (in git; the error in each cell is about 0.15 percentage points).
+To rebuild it: `uv run python -m holdem.preflop --build`. A few numbers everyone knows by heart check out: AA vs KK 82%, AKs vs QQ 46%,
+AA vs a random hand 85.2%, 72o vs a random hand 34.6% (`tests/test_preflop.py`).
 
-**游戏（`toy/pushfold.py`）**：还是按 `base.py` 的接口写，338 个决策点（169 类 × 小盲 / 大盲）。
-发牌一步到位（28561 种“小盲哪类、大盲哪类”），跟注后的输赢直接用胜率表折算成平均值，不再一张张发公共牌。
-`cfr.py`、`exploit.py` 没有改；接口多了一个可选的 `draw(s, rng)`（发法太多时直接抽一种，不用全列出来），抽样 CFR 用它。
+**The game (`toy/pushfold.py`)**: again written to the `base.py` interface, 338 infosets (169 classes × small blind / big blind).
+The deal is a single step (28561 combinations of "which class for the small blind, which class for the big blind"), and after a call the result is turned straight into an average with the equity table, with no board cards dealt one by one.
+`cfr.py` and `exploit.py` were not changed; the interface gained an optional `draw(s, rng)` (when there are too many deals, sample one directly instead of listing them all), which sampled CFR uses.
 
-| 算法 | 轮数 | 用时 | 可剥削度（大盲） |
+| Algorithm | Iterations | Time | Exploitability (bb) |
 |---|---|---|---|
-| 抽样 CFR | 100 万 | 4 秒 | 0.0016 |
-| 抽样 CFR | 500 万 | 21 秒 | 0.0004 |
-| 原版 CFR | 300 | 14 秒 | 0.0022 |
+| Sampled CFR | 1M | 4 seconds | 0.0016 |
+| Sampled CFR | 5M | 21 seconds | 0.0004 |
+| Original CFR | 300 | 14 seconds | 0.0022 |
 
-学到的（10 个大盲）：小盲全下 58.1% 的牌，大盲跟注 37.4%；先手平均每手输 0.046 个大盲。
-没人教它的几件事：任何带 A、带 K 的牌和所有对子都全下；同一手 K2o，自己敢全下，面对别人全下却要弃——
-先动手的人多一条赢法（对手弃牌），跟注的人只能靠摊牌；同花连张（比如 65s）全下而 Q5o 不全下，因为被跟注时前者胜率并不差。
+What it learned (10 bb): the small blind goes all-in with 58.1% of hands, the big blind calls with 37.4%; the first player loses 0.046 bb per hand on average.
+A few things nobody taught it: any hand with an A or a K and all pairs go all-in; with the same K2o, it dares to go all-in itself but folds when facing someone else's all-in,
+because the player who moves first has one more way to win (the opponent folds), while the caller can only win at showdown; suited connectors (such as 65s) go all-in while Q5o does not, because when called the former's equity is not bad.
 
-**和公开答案对照**（pokerstrategy.com 的 Nash 推 / 跟范围表，数据出自 holdemresources.net 的计算器）：
+**Comparison with the published answer** (the Nash push / call range charts on pokerstrategy.com, with data from the holdemresources.net calculator):
 
-| 每人大盲数 | 公开答案在我们量尺下的可剥削度 | 全下：169 类里一致的 | 跟注：169 类里一致的 |
+| bb each | Exploitability of the published answer on our yardstick | All-in: classes out of 169 that agree | Call: classes out of 169 that agree |
 |---|---|---|---|
 | 10 | 0.0010 | 165 | 165 |
 | 15 | 0.0000 | 166 | 167 |
 | 20 | 0.0001 | 162 | 169 |
 
-最硬的证据是第二列：把公开答案原样放进我们的规则和量尺，几乎没法被针对。这一条不依赖任何求解器，
-说明规则、胜率表、量尺三样都对（`test_public_answer_is_an_equilibrium_in_this_model`）。
-对不上的几格都是边界上的牌：全下和弃牌差不多一样好，两边各选了一个。
+The hardest evidence is the second column: put the published answer as it is into our rules and yardstick, and it can hardly be exploited. This does not depend on any solver,
+and it shows that the rules, the equity table and the yardstick are all right (`test_public_answer_is_an_equilibrium_in_this_model`).
+The few cells that do not match are all borderline hands: going all-in and folding are about equally good, and each side picked one.
 
-**有一处没对上**：5 个大盲那一行，公开答案的跟注范围比我们宽（68.6% 对 62.2%），放进量尺是 0.0046。
-多出来的那几手牌（T6o、J3o、87o 等）对公开的全下范围胜率是 38%～40%，而跟注至少要 40%（补 4 赢 10）；
-这个数用胜率表和直接发牌模拟两种办法算都一样。所以按这里的规则它们应该弃牌，那张表在浅筹码处可能用了别的口径，原因没有查清。
+**One place did not match**: in the 5 bb row, the published calling range is wider than ours (68.6% vs 62.2%), and on the yardstick it scores 0.0046.
+The extra hands (T6o, J3o, 87o and so on) have 38%-40% equity against the published all-in range, while a call needs at least 40% (add 4 to win 10);
+this number comes out the same whether computed from the equity table or by simulating deals directly. So under the rules here they should fold. That chart may use a different convention at shallow stacks; the reason was not tracked down.
 
-### 第 3 步：下注抽象（`betting.py`、`hunl.py`）
+### Step 3: betting abstraction (`betting.py`, `hunl.py`)
 
 ```bash
-pnpm poker:tree                 # 几种下注方案各有多大
-pnpm poker:tree --hand          # 按默认方案随机走一手：每一步能做什么、是多少筹码、决策点怎么编号
-pnpm poker:tree --speed         # 抽样 CFR 在各方案上每轮走多少局面、每秒多少轮
-pnpm poker:tree --sizes thp --cap 2 --hand    # 换一种方案
+pnpm poker:tree                 # how big each of several betting schemes is
+pnpm poker:tree --hand          # walk one random hand with the default scheme: what can be done at each step, how many chips it is, how infosets are named
+pnpm poker:tree --speed         # sampled CFR on each scheme: states walked per iteration, iterations per second
+pnpm poker:tree --sizes thp --cap 2 --hand    # try another scheme
 ```
 
-真引擎里加注可以是任何整数：光小盲翻前第一个动作就有 199 种（弃牌、跟注、加注到 4～200）。
-下注抽象规定每次只能从几种尺寸里挑，默认是 5 种：
+In the real engine a raise can be any integer: the small blind's very first preflop action alone has 199 options (fold, call, raise to 4-200).
+Betting abstraction says each bet must be picked from a few sizes. The default is 5 options:
 
-| 字母 | 动作 | 说明 |
+| Letter | Action | Notes |
 |---|---|---|
-| f / x / c | 弃牌 / 过牌 / 跟注 | |
-| h | 半池 | 先把要跟的补齐，再加上此时底池的一半 |
-| p | 满池 | 先补齐，再加一个底池。翻前小盲开局满池 = 加到 3 个大盲 |
-| a | 全下 | 任何时候都可以，不受次数限制 |
+| f / x / c | Fold / check / call | |
+| h | Half pot | First match what there is to call, then add half of the pot at that moment |
+| p | Pot | First match, then add one pot. A pot-sized open by the small blind preflop = raise to 3 bb |
+| a | All-in | Allowed at any time, not limited by the raise count |
 
-另外每条街最多 3 次带尺寸的下注 / 加注。可选的尺寸还有 t（三分之一池）、q（四分之三池）、d（两倍池）。
+In addition, each street allows at most 3 sized bets / raises. Other sizes available are t (one-third pot), q (three-quarters pot) and d (double pot).
 
-**下注树（`betting.py`）**只管下注、不管牌：一个下注局面由前面的动作串完全决定，
-比如 `pc/xh` = 翻前小盲加注满池、大盲跟注；翻牌大盲过牌、小盲下注半池。
-筹码单位和第一阶段的引擎一样（每人 200，大盲 2，即 100 个大盲）。
+**The betting tree (`betting.py`)** only knows about bets, not cards: a betting state is fully determined by the string of actions before it.
+For example `pc/xh` = preflop the small blind raises pot and the big blind calls; on the flop the big blind checks and the small blind bets half pot.
+Chip units are the same as in the Phase 1 engine (200 each, big blind 2, that is 100 bb).
 
-| 方案（尺寸 / 每街最多加注） | 翻前 | 翻牌 | 转牌 | 河牌 | 下注决策点合计 | 抽样 CFR 每轮走的局面 | 每秒轮数 |
+| Scheme (sizes / max raises per street) | Preflop | Flop | Turn | River | Total betting infosets | States walked per sampled CFR iteration | Iterations per second |
 |---|---|---|---|---|---|---|---|
-| 只有全下 | 4 | 4 | 4 | 4 | 16 | 21 | 34,800 |
+| All-in only | 4 | 4 | 4 | 4 | 16 | 21 | 34,800 |
 | p/1 | 8 | 24 | 72 | 216 | 320 | 45 | 14,700 |
 | p/3 | 16 | 88 | 320 | 872 | 1,296 | 69 | 9,200 |
 | hp/1 | 12 | 60 | 300 | 1,500 | 1,872 | 74 | 7,400 |
 | hp/2 | 28 | 364 | 3,052 | 15,548 | 18,992 | 173 | 3,100 |
-| **hp/3（默认）** | 60 | 1,028 | 6,924 | 28,980 | 36,992 | 213 | 2,400 |
+| **hp/3 (default)** | 60 | 1,028 | 6,924 | 28,980 | 36,992 | 213 | 2,400 |
 | thp/3 | 108 | 5,724 | 70,188 | 428,252 | 504,272 | 703 | 510 |
 | thqpd/3 | 496 | 32,656 | 344,256 | 1,889,696 | 2,267,104 | 1,459 | 200 |
 
-多加一种尺寸，树大十几倍；树主要长在后面的街上（河牌占了大半）。
-抽样 CFR 每轮的花费涨得慢得多（树大 1700 倍，每轮只贵 21 倍），因为它只在“自己”的回合才把每个动作都试一遍。
+Add one more size and the tree is over ten times bigger; the tree grows mainly on the later streets (the river is more than half of it).
+The cost per iteration of sampled CFR grows much more slowly (the tree is 1700 times bigger, an iteration only 21 times dearer), because it tries every action only on "its own" turns.
 
-**缩小版德州（`hunl.py`）**把真牌和下注树合在一起，还是按 `toy/base.py` 的接口写，抽样 CFR 一行不改就能在上面跑。
-和小游戏的两点不同：发牌的可能性列不出来，只提供 `draw()`，所以走遍整棵树的原版 CFR 和可剥削度在这里用不了；
-一开始就把 9 张牌发好放进状态，公共牌打到哪条街才翻开几张，牌局中途不用再发牌。
+**The scaled-down hold'em (`hunl.py`)** puts real cards and the betting tree together. It is again written to the `toy/base.py` interface, and sampled CFR runs on it without changing a line.
+Two differences from the small games: the possible deals cannot be listed, so only `draw()` is provided, which means the original CFR and exploitability, which walk the whole tree, cannot be used here;
+all 9 cards are dealt at the start and stored in the state, board cards are only turned over as play reaches each street, and no more dealing happens in the middle of a hand.
 
-**这一步还没解决的**：牌没有抽象。决策点 = “看得到的牌” + “下注动作串”，默认方案下不做牌的抽象约有 1600 万亿个决策点，
-抽样 CFR 能跑但学不到东西（几乎每个决策点只见过一次，`test_cards_plug_decides_how_many_infosets`）。
-把翻牌后的牌并成 50 档是 186 万个，200 档是 740 万个。怎么并是第 4 步，接在 `HeadsUp(cards=...)` 这个参数上。
-用哪个下注方案训练留到第 5 步定：hp/3 一小时约 860 万轮，不够的话退到 p/3。
+**What this step has not solved yet**: the cards are not abstracted. Infoset = "the cards you can see" + "the string of betting actions". With the default scheme and no card abstraction there are about 1,600T infosets;
+sampled CFR runs but learns nothing (almost every infoset is seen only once, `test_cards_plug_decides_how_many_infosets`).
+Merging the post-flop cards into 50 buckets gives 1.86M, and 200 buckets gives 7.4M. How to merge is step 4, which plugs into the `HeadsUp(cards=...)` parameter.
+Which betting scheme to train with is decided in step 5: hp/3 does about 8.6M iterations an hour, and if that is not enough we fall back to p/3.
 
-写对的证据（`tests/test_betting.py`、`tests/test_hunl.py`）：6 种配置各随机走 300 手，每一步都原样放进第一阶段的真引擎执行——
-轮到的人一样、动作都合法、最后的输赢一样；数树的结果和老老实实逐点走一遍一致。
+Evidence that it is right (`tests/test_betting.py`, `tests/test_hunl.py`): 6 configurations each walk 300 random hands, and every step is replayed as it is in the real Phase 1 engine.
+The player to act is the same, every action is legal, and the final result is the same; the tree counts match an honest walk over every node.
 
-### 第 4 步：牌的抽象（`abstraction.py`）
+### Step 4: card abstraction (`abstraction.py`)
 
 ```bash
-pnpm poker:buckets                                  # 分档线、每档里是什么样的牌、决策点从多少降到多少
-pnpm poker:buckets --hand "9h 8h" "7h 6h 2c Ks Ad"  # 一手牌每条街的牌力和档
-pnpm poker:buckets --try 30                         # 在小的下注方案上试训 30 秒，看每档学到的打法
-pnpm poker:buckets -k 50                            # 换成 50 档
-pnpm poker:buckets --build 400000                   # 重新发牌池、重新定分档线（10 个核约 9 分钟）
+pnpm poker:buckets                                  # bucket cut lines, what kind of hands are in each bucket, how far the infoset count drops
+pnpm poker:buckets --hand "9h 8h" "7h 6h 2c Ks Ad"  # one hand's hand strength and bucket on every street
+pnpm poker:buckets --try 30                         # trial training for 30 seconds on a small betting scheme, to see the strategy each bucket learns
+pnpm poker:buckets -k 50                            # switch to 50 buckets
+pnpm poker:buckets --build 400000                   # deal the deal pool again and set the cut lines again (about 9 minutes on 10 cores)
 ```
 
-第 3 步之后决策点还有 1600 万亿个，因为决策点里写的是具体的每一张牌。这一步把“打起来差不多”的牌并成一档：
+After step 3 there are still 1,600T infosets, because an infoset spells out every single card. This step merges hands that "play about the same" into one bucket:
 
-- **翻前不用并**：1326 种起手牌本来就只有 169 类，不丢信息。
-- **翻牌后按牌力分档**。牌力 = 对一个拿随机两张牌的对手、把没发的公共牌随机发完，自己的胜率（平分算一半）。
-  河牌把对手的 990 种牌全部比一遍（精确）；翻牌、转牌抽 500 次估算（误差的标准差约 0.02）。
-- **排队切档**：把所有可能的牌按牌力从低到高排队，切成人数相等的 k 档（默认 10 档）。`b0` 是最差的 10%，`b9` 是最好的 10%。
-- 决策点从 `7c7d|Ah8s2c:pc/x` 变成 `b3:pc/x`：只写当前这条街在第几档。每条街重新分档，不记上一条街的档。
+- **Preflop needs no merging**: the 1326 starting hands are only 169 classes anyway, with no information lost.
+- **After the flop, bucket by hand strength.** Hand strength = your equity against an opponent holding two random cards, with the undealt board cards dealt at random (a tie counts as half).
+  On the river all 990 opponent hands are compared (exact); on the flop and turn it is estimated from 500 samples (the standard deviation of the error is about 0.02).
+- **Line up and cut**: line up all possible hands from the lowest hand strength to the highest and cut them into k buckets of equal size (10 by default). `b0` is the worst 10%, `b9` is the best 10%.
+- The infoset changes from `7c7d|Ah8s2c:pc/x` to `b3:pc/x`: it only says which bucket the hand is in on the current street. Each street is bucketed again, and the previous street's bucket is not remembered.
 
-| 档 | 翻牌的牌力 | 转牌的牌力 | 河牌的牌力 |
+| Bucket | Hand strength on the flop | Hand strength on the turn | Hand strength on the river |
 |---|---|---|---|
-| b0 | 0%～25% | 0%～19% | 0%～10% |
-| b3 | 37%～42% | 34%～41% | 30%～40% |
-| b6 | 54%～60% | 55%～64% | 60%～71% |
-| b9 | 80%～100% | 85%～100% | 91%～100% |
+| b0 | 0%-25% | 0%-19% | 0%-10% |
+| b3 | 37%-42% | 34%-41% | 30%-40% |
+| b6 | 54%-60% | 55%-64% | 60%-71% |
+| b9 | 80%-100% | 85%-100% | 91%-100% |
 
-越往后的街，牌力拉得越开：翻牌时大家都还有机会，河牌时输赢已定。例子：98♥ 在 7♥6♥2♣ 上有同花和顺子两头的听牌，牌力 62%（第 7 档）；
-转牌来了 K♠ 没中，45%（第 4 档）；河牌 A♦ 还是没中，13%（第 1 档）。
+The later the street, the more hand strength spreads out: on the flop everyone still has a chance, on the river the result is settled. Example: 98♥ on 7♥6♥2♣ has both a flush draw and an open-ended straight draw, hand strength 62% (bucket 7);
+the turn brings K♠ and misses, 45% (bucket 4); the river A♦ misses again, 13% (bucket 1).
 
-**决策点降了多少**（下注方案 hp/3）：不并牌 1637 万亿 → 10 档 37.9 万，20 档 74.9 万，50 档 185.7 万。
+**How far the infoset count drops** (betting scheme hp/3): no card merging 1,637T → 10 buckets 379K, 20 buckets 749K, 50 buckets 1.86M.
 
-**为什么要预先发一个牌池**：算一次牌力要 1～3 毫秒，一手牌要算 6 次（两个人 × 三条街），比训练一轮还慢二十多倍。
-所以先把 40 万手牌发好、牌力算好存成文件（`data/deal_pool.bin`，8 MB，不进 git），训练时从里面抽，查档只是查表。
-牌池里存的是牌力而不是档，所以换档数不用重算。由牌池定出的分档线（每条街 999 个千分位点）在 `src/holdem/data/strength_cuts.json`，
-进了 git：有了它，对局时任何一手牌都能现算出第几档（`Buckets(k).bucket(hole, board)`），不需要牌池。
+**Why deal a pool in advance**: computing hand strength once takes 1-3 milliseconds, and one hand needs 6 of them (two players × three streets), over twenty times slower than a training iteration.
+So 400K hands are dealt first, with their hand strengths computed and saved to a file (`data/deal_pool.bin`, 8 MB, not in git); training samples from it, and finding the bucket is just a table lookup.
+The pool stores hand strength, not buckets, so changing the number of buckets needs no recomputation. The cut lines derived from the pool (999 per-mille points per street) are in `src/holdem/data/strength_cuts.json`,
+which is in git: with it, any hand can have its bucket computed on the spot during play (`Buckets(k).bucket(hole, board)`), with no need for the pool.
 
-**训练速度**（抽样 CFR，单核）：
+**Training speed** (sampled CFR, single core):
 
-| 下注方案 / 档数 | 决策点 | 每秒轮数 | 训练 10 秒走到过的决策点 |
+| Betting scheme / number of buckets | Infosets | Iterations per second | Infosets reached in 10 seconds of training |
 |---|---|---|---|
-| p/3，10 档 | 15,504 | 14,300 | 15,493（几乎全部） |
-| hp/3，10 档 | 379,460 | 4,200 | 333,928（88%） |
-| hp/3，50 档 | 1,856,740 | 3,500 | 1,105,491（60%） |
+| p/3, 10 buckets | 15,504 | 14,300 | 15,493 (almost all) |
+| hp/3, 10 buckets | 379,460 | 4,200 | 333,928 (88%) |
+| hp/3, 50 buckets | 1,856,740 | 3,500 | 1,105,491 (60%) |
 
-比第 3 步快了（hp/3 从每秒 2,400 轮到 4,200 轮），因为同一手牌只比一次牌、查档只是查表。
+Faster than step 3 (hp/3 goes from 2,400 to 4,200 iterations per second), because the same hand is compared only once and finding the bucket is just a table lookup.
 
-**分档有没有意义**：在最小的下注方案（满池 + 全下，每街最多加注 1 次，4,472 个决策点）上试训 30 秒，
-河牌一路过牌之后学到的打法——
+**Do the buckets mean anything**: trial training for 30 seconds on the smallest betting scheme (pot + all-in, at most 1 raise per street, 4,472 infosets);
+the strategy learned on the river after it was checked all the way:
 
-| 档 | 大盲先行动：下注 | 小盲面对满池下注：跟注 |
+| Bucket | Big blind acts first: bet | Small blind facing a pot-sized bet: call |
 |---|---|---|
-| b0（最差） | 36% | 3% |
+| b0 (worst) | 36% | 3% |
 | b2 | 15% | 3% |
 | b4 | 0% | 51% |
 | b6 | 80% | 95% |
 | b8 | 100% | 100% |
 
-没人教它，它自己学出了“两头下注、中间过牌”：好牌下注要价值，最差的牌下注诈唬（反正摊牌也赢不了），中等的牌过牌摊牌；
-面对下注，牌越好越跟。和乱打的对手打 2 万手，平均每手赢 2.8 个大盲。这只是确认分档有用，正式训练是第 5 步。
+Nobody taught it, and it learned "bet the two ends, check the middle" by itself: good hands bet for value, the worst hands bet as a bluff (they cannot win at showdown anyway), and medium hands check to showdown;
+facing a bet, the better the hand the more it calls. Over 20K hands against a random opponent it wins 2.8 bb per hand on average. This only confirms that the buckets are useful; the real training is step 5.
 
-**这一步的简化，第 5 步可能要回头改的**：
+**Simplifications in this step that step 5 may have to come back and change**:
 
-- 牌力只有一个数，看不出“现在强”还是“以后可能强”：同样是 50%，中等对子和大听牌被并在一档。
-- 每档人数相等，所以最好的 10% 里“坚果”和“顶对好踢脚”分不开；打 100 个大盲的大底池时这个区别很重要。可以加档数，或者把高处切细。
-- 牌池是有限的 40 万手，学到的是“这 40 万手牌上的打法”。按档学不会记住具体的牌，偏差不大；不够可以发更多。
+- Hand strength is a single number and cannot tell "strong now" from "may be strong later": at the same 50%, a medium pair and a big draw are merged into one bucket.
+- Every bucket is the same size, so within the best 10% "the nuts" and "top pair with a good kicker" cannot be told apart; in big pots at 100 bb this difference matters a lot. We could add buckets, or cut the top more finely.
+- The pool is a finite 400K hands, so what is learned is "the strategy on these 400K hands". Learning by bucket does not memorise specific cards, so the bias is small; if it is not enough, more can be dealt.
 
-### 第 5 步：训练蓝图（`blueprint.py`）
+### Step 5: training the blueprint (`blueprint.py`)
 
 ```bash
-pnpm poker:blueprint                      # 训练到哪了、训练曲线、学到的翻前表和河牌打法
-pnpm poker:blueprint --train 16           # 再训练 16 分钟（有训练现场就接着练；加 --fresh 从头来）
-pnpm poker:blueprint --curve              # 给每个快照训练一个针对它的对手，画训练曲线
-pnpm poker:blueprint --sizes p --cap 3    # 换下注方案（-k 换档数），每个方案各存各的
+pnpm poker:blueprint                      # how far training has got, the training curve, the learned preflop chart and river strategy
+pnpm poker:blueprint --train 16           # train 16 more minutes (resumes if there is a checkpoint; add --fresh to start over)
+pnpm poker:blueprint --curve              # train an exploiter for every snapshot and plot the training curve
+pnpm poker:blueprint --sizes p --cap 3    # switch betting scheme (-k switches the number of buckets); each scheme is saved separately
 ```
 
-要先有牌池（`pnpm poker:buckets --build`）。训练器就是第 1 步的 `toy/mccfr.py`，一行没改；
-训练出来的那张“决策点 → 每个动作的概率”的表叫**蓝图**。
+The deal pool must exist first (`pnpm poker:buckets --build`). The trainer is `toy/mccfr.py` from step 1, not changed by a single line;
+the trained table of "infoset → probability of each action" is called the **blueprint**.
 
-**文件**都在 `data/blueprints/<方案>/`（不进 git），默认方案是 `hp3-k10`：
+**The files** are all in `data/blueprints/<scheme>/` (not in git). The default scheme is `hp3-k10`:
 
-| 文件 | 是什么 | 大小（hp3-k10） |
+| File | What it is | Size (hp3-k10) |
 |---|---|---|
-| `strategy.json.gz` | 最新的打法：`{"b6:pc/x": {"x": 310, "h": 690}}`，数字是千分之几，0 不存 | 3 MB |
-| `snapshots/*.json.gz` | 训练到 15 秒、30 秒、1 分钟、2 分钟……（每次翻倍）各存一份 | 每份 3 MB |
-| `checkpoint.pkl` | 训练现场（遗憾表、累计打法、随机数状态），用来接着练 | 34 MB |
-| `curve.json` | `--curve` 量出来的训练曲线 | |
+| `strategy.json.gz` | The latest strategy: `{"b6:pc/x": {"x": 310, "h": 690}}`; the numbers are parts per thousand, and 0 is not stored | 3 MB |
+| `snapshots/*.json.gz` | One copy saved at 15 seconds, 30 seconds, 1 minute, 2 minutes... of training (doubling each time) | 3 MB each |
+| `checkpoint.pkl` | The training state (regret table, cumulative strategy, random number state), used to resume | 34 MB |
+| `curve.json` | The training curve measured by `--curve` | |
 
-**量尺换了。** 小游戏里的可剥削度要把整棵树走遍，这里走不动。换成：把蓝图**固定住**，
-另外训练一个专门针对它的对手（`Exploiter`：和抽样 CFR 只差一点，对手不学习、永远按蓝图打），
-再让两者打 20 万手（每手牌打两遍、换位置各坐一次，抵消牌运），看针对者平均每手赢多少个大盲。
-这个数是“至少能被赢这么多”：针对者练得不够久会低估，但每个快照都给它同样多的轮数，所以能互相比。
+**The yardstick changed.** Exploitability in the small games needs a walk over the whole tree, which is impossible here. Instead: **freeze** the blueprint,
+train a separate opponent built to exploit it (`Exploiter`: only slightly different from sampled CFR, the opponent does not learn and always plays the blueprint),
+then let the two play 200K hands (each deal is played twice with the seats swapped, to cancel card luck) and see how many bb the exploiter wins per hand on average.
+This number means "it can be beaten for at least this much": an exploiter that has not trained long enough underestimates it, but every snapshot's exploiter gets the same number of iterations, so the numbers can be compared with each other.
 
-**训练曲线**（默认方案 hp3-k10，379,460 个决策点；针对者各练 30 万轮）：
+**Training curve** (default scheme hp3-k10, 379,460 infosets; each exploiter trains 300K iterations):
 
-| 蓝图训练了 | 轮数 | 走到过的决策点 | 被针对时每手输（大盲） |
+| Blueprint trained for | Iterations | Infosets reached | Loss per hand when exploited (bb) |
 |---|---|---|---|
-| 没训练（乱打） | 0 | | 13.20 |
-| 15 秒 | 54,700 | 91% | 4.52 |
-| 30 秒 | 108,450 | 95% | 2.77 |
-| 1 分钟 | 212,550 | 98% | 1.59 |
-| 2 分钟 | 387,000 | 99% | 0.83 |
-| 4 分钟 | 674,950 | 100% | 0.38 |
-| 8 分钟 | 1,177,200 | 100% | 0.12 |
-| 16 分钟 | 2,131,850 | 100% | −0.05（量不出来了） |
+| Untrained (random play) | 0 | | 13.20 |
+| 15 seconds | 54,700 | 91% | 4.52 |
+| 30 seconds | 108,450 | 95% | 2.77 |
+| 1 minute | 212,550 | 98% | 1.59 |
+| 2 minutes | 387,000 | 99% | 0.83 |
+| 4 minutes | 674,950 | 100% | 0.38 |
+| 8 minutes | 1,177,200 | 100% | 0.12 |
+| 16 minutes | 2,131,850 | 100% | −0.05 (can no longer be measured) |
 
-每多训练一倍时间，被针对时输的大约减半。最后一个点是负数：练 30 万轮的针对者已经找不到漏洞，反而小输。
-这**不等于没有漏洞**，只说明这把量尺到头了。让针对者多练，量出来的就变多：
+Every doubling of training time roughly halves the loss when exploited. The last point is negative: an exploiter trained for 300K iterations can no longer find a leak and loses a little instead.
+This **does not mean there are no leaks**; it only means this yardstick has reached its limit. Let the exploiter train longer and it measures more:
 
-| 针对者练了 | 16 分钟的蓝图被针对时每手输 |
+| Exploiter trained for | Loss per hand of the 16-minute blueprint when exploited |
 |---|---|
-| 30 万轮 | −0.05 ±0.03 |
-| 100 万轮（约 6 分钟） | 0.26 ±0.03 |
-| 300 万轮（约 16 分钟） | 0.34 ±0.03 |
+| 300K iterations | −0.05 ±0.03 |
+| 1M iterations (about 6 minutes) | 0.26 ±0.03 |
+| 3M iterations (about 16 minutes) | 0.34 ±0.03 |
 
-所以诚实的说法是：这个蓝图在缩小版里**至少**能被每手赢 0.34 个大盲，真实的数还要更大一些。
-训练曲线上的数只能互相比（同一把尺子），不能当成绝对的水平。
+So the honest statement is: in the scaled-down game this blueprint can be beaten for **at least** 0.34 bb per hand, and the real number is somewhat larger.
+The numbers on the training curve can only be compared with each other (same yardstick); they are not an absolute level.
 
-对照的粗方案 p3-k10（只有满池和全下，15,504 个决策点）同样 16 分钟跑了 920 万轮，30 万轮的针对者 4 分钟以后就量不出来了；
-针对者练 200 万轮，也只量出每手 0.05 个大盲。决策点少 24 倍，收敛快得多，但能做的动作也少。两个蓝图都留着，第 6 步拿去和规则机器人实打，再定用哪个。
+The coarse scheme p3-k10 used for comparison (only pot and all-in, 15,504 infosets) ran 9.2M iterations in the same 16 minutes, and a 300K-iteration exploiter could measure nothing after the 4-minute mark;
+an exploiter trained for 2M iterations still measured only 0.05 bb per hand. With 24 times fewer infosets it converges much faster, but it also has fewer actions to choose from. Both blueprints are kept; step 6 plays them against the rule-based bots for real and then decides which to use.
 
-**学到了什么**（`pnpm poker:blueprint` 能看到完整的表）：
+**What it learned** (`pnpm poker:blueprint` shows the full charts):
 
-- 翻前：小盲几乎所有的牌都入池，A 和大牌多数加注；大盲面对加注，用对子和强 A 再加注，弱的不同花小牌弃掉。
-- 河牌（前两条街都过牌）：和第 4 步试训时一样，“两头下注、中间过牌”——最差一档 63% 下注（诈唬），第 2～5 档几乎不下注，第 6 档以上 80%～90% 下注；
-  面对下注，第 0～3 档基本弃牌，第 6 档以上基本都跟。
-- 翻前的表还有不少噪声（相邻的牌频率跳来跳去）：169 类牌 × 每类只走到几千次，抽样的运气还没抵消干净。多训练会变平滑。
+- Preflop: the small blind plays almost every hand, and mostly raises with aces and big cards; facing a raise, the big blind re-raises with pairs and strong aces and folds weak offsuit low cards.
+- River (both earlier streets checked through): the same as in the step 4 trial training, "bet the two ends, check the middle": the worst bucket bets 63% (bluffing), buckets 2-5 almost never bet, and buckets 6 and up bet 80%-90%;
+  facing a bet, buckets 0-3 mostly fold and buckets 6 and up mostly call.
+- The preflop chart still has a lot of noise (frequencies of neighbouring hands jump around): 169 hand classes × only a few thousand visits each, so the sampling luck has not fully cancelled out yet. More training will smooth it.
 
-**还没做的 / 留给后面的**：
+**Not done yet / left for later**:
 
-- 只训练了 16 分钟，是“框架跑通”的量。要更强就多练：`--train 60` 接着练一小时。
-- 抽样 CFR 用的是最朴素的版本，纯 Python 单核，每秒 2,000～4,000 轮。可以换成更快收敛的变体（比如后面的轮次权重更大）、
-  用数组代替字典、多核，这些都没做。
-- 这把量尺只在**缩小版**里量：它回答“在只能下半池、满池、全下，牌只分 10 档的世界里，蓝图有多难被针对”。
-  真实的德州里对手可以下任意数额、看得清每一张牌，抽象本身带来的损失这里量不到。那是第 6 步实打要回答的。
+- It was trained for only 16 minutes, enough to show "the framework runs end to end". To make it stronger, train more: `--train 60` resumes for an hour.
+- Sampled CFR here is the plainest version, pure Python on a single core, 2,000-4,000 iterations per second. It could be swapped for a variant that converges faster (for example one that weights later iterations more),
+  use arrays instead of dicts, or use several cores; none of this was done.
+- This yardstick only measures inside the **scaled-down game**: it answers "in a world where you can only bet half pot, pot or all-in, and cards come in only 10 buckets, how hard is the blueprint to exploit".
+  In real hold'em the opponent can bet any amount and sees every card exactly, and the loss caused by the abstraction itself cannot be measured here. That is what playing for real in step 6 has to answer.
 
-### 第 6 步：接回牌桌（`agent.py`、`arena.py`）
+### Step 6: back to the table (`agent.py`, `arena.py`)
 
 ```bash
-pnpm poker --bots a                 # 你自己和蓝图 AI 单挑
-pnpm poker:arena                    # 蓝图 对 三种规则机器人，各 2 万手牌 × 2 遍（约 2 分钟）
-pnpm poker:arena --hero bp:hp3-k10  # 换成自己训练的另一个蓝图（data/blueprints/ 下的目录名）
-pnpm poker:arena --hero t --vs c,l  # 规则机器人之间也能打
+pnpm poker --bots a                 # you play heads-up against the Blueprint AI
+pnpm poker:arena                    # blueprint vs the three rule-based bots, 20K deals × 2 each (about 2 minutes)
+pnpm poker:arena --hero bp:hp3-k10  # switch to another blueprint you trained (a directory name under data/blueprints/)
+pnpm poker:arena --hero t --vs c,l  # rule-based bots can play each other too
 ```
 
-**结果**（真引擎，每手 100 个大盲重新开始，单位：每百手赢多少个大盲 ± 标准误差）：
+**Results** (real engine, every hand starts again at 100 bb; unit: bb/100 won ± standard error):
 
-| 对手 | 蓝图 p3-k10（随代码带的） | 蓝图 hp3-k10 |
+| Opponent | Blueprint p3-k10 (shipped with the code) | Blueprint hp3-k10 |
 |---|---|---|
-| 爱跟注 | +136.2 ±8.2 | +113.5 ±8.6 |
-| 紧凶 | +50.8 ±4.9 | +43.8 ±5.8 |
-| 松凶 | +120.5 ±8.8 | +140.2 ±10.1 |
-| 乱打 | +188.0 ±10.2 | +228.9 ±11.2 |
+| Calling station | +136.2 ±8.2 | +113.5 ±8.6 |
+| Tight-aggressive | +50.8 ±4.9 | +43.8 ±5.8 |
+| Loose-aggressive | +120.5 ±8.8 | +140.2 ±10.1 |
+| Random | +188.0 ±10.2 | +228.9 ±11.2 |
 
-每个数都是 2 万手牌 × 2 遍 = 4 万手。平均数超过 2 倍误差才算不是运气；最接近的一场（对紧凶）也超过了 7 倍。
-第三阶段的目标——**赢过三种规则机器人**——达成。两个蓝图差不多强（互有胜负，差距在误差的两三倍以内），
-所以随代码带的是小的那个：`src/holdem/data/blueprint.json.gz`，111 KB，换机器不用重新训练就能玩。
+Every number is 20K deals × 2 = 40K hands. A mean must be more than 2 times the error before it counts as not luck; even the closest match (against Tight-aggressive) is more than 7 times.
+The goal of Phase 3, **beating the three rule-based bots**, is reached. The two blueprints are about equally strong (each wins some, and the gaps are within two or three times the error),
+so the one shipped with the code is the small one: `src/holdem/data/blueprint.json.gz`, 111 KB, playable on another machine without training again.
 
-**蓝图机器人每次行动做三件事**（`BlueprintBot.act(view)`，和规则机器人同一个接口，只看得到 `View`）：
+**The blueprint bot does three things on every action** (`BlueprintBot.act(view)`, the same interface as the rule-based bots, and it only sees a `View`):
 
-1. **找位置**：把这手牌的公开动作一步步对应成蓝图认识的动作，走到下注树上的一个点。
-   对手的加注可以是任何数额，按“加了底池的几成”换算成最接近的尺寸。分界线不取中点：半池和满池之间是 0.71 个底池，
-   满池和全下之间是 2.85 个底池（下注越大，对手需要的胜率涨得越慢，所以大注更容易被认成大的）。
-2. **查表**：翻前用 169 类；翻牌后现算牌力（1～3 毫秒）、查第几档，拼成决策点，按蓝图的概率抽一个动作。
-3. **变回筹码**：半池、满池按**真实的**底池算，夹在合法范围里。
+1. **Find the position**: map the public actions of this hand, one by one, to actions the blueprint knows, and arrive at a node in the betting tree.
+   The opponent's raise can be any amount, so it is converted to the nearest size by "what fraction of the pot was added". The boundaries are not the midpoints: between half pot and pot it is 0.71 of the pot,
+   and between pot and all-in it is 2.85 pots (the bigger the bet, the more slowly the opponent's required equity grows, so big bets are more easily read as the bigger size).
+2. **Look up the table**: preflop it uses the 169 classes; after the flop it computes hand strength on the spot (1-3 milliseconds), finds the bucket, builds the infoset and samples an action from the blueprint's probabilities.
+3. **Turn it back into chips**: half pot and pot are computed from the **real** pot and clamped into the legal range.
 
-它自己不记任何东西：位置每次都从 `view.history` 重新走出来。
+It remembers nothing itself: the position is walked again from `view.history` every time.
 
-**走出蓝图怎么办**：真牌桌上有蓝图里没有的局面，比如一条街加注超过 3 次（第 4 次只能被当成全下，
-跟了以后蓝图以为要摊牌了，其实还要接着打）。这时退回保守的简单规则：能免费看牌就过牌；要跟注时，牌力比底池赔率高出 10 个点才跟。
-对三种规则机器人，这种情况不到 0.1%；对乱打的对手约 3%～4%（它什么数额都下）。
+**What happens when play leaves the blueprint**: the real table has spots the blueprint does not, for example more than 3 raises on one street (the 4th can only be treated as an all-in,
+and after a call the blueprint thinks it is time for showdown when in fact play goes on). It then falls back to simple, conservative rules: check when it can see a card for free; when it has to call, call only if hand strength is 10 points above the pot odds.
+Against the three rule-based bots this happens less than 0.1% of the time; against the random opponent about 3%-4% (it bets any amount).
 
-**重复牌局**（`arena.py`）：每手牌打两遍，第二遍两人交换底牌和位置。好牌坏牌、先手后手，双方各拿一次，
-剩下的差别主要是打法的差别，同样的手数误差小得多。
+**Duplicate deals** (`arena.py`): every deal is played twice, and the second time the two players swap hole cards and seats. Good cards and bad cards, first to act and second to act, each side gets them once,
+so what remains is mostly the difference in strategy, and the error is much smaller for the same number of hands.
 
-**诚实的边界**：
+**Honest limits**:
 
-- 赢的是三个**不会变招**的规则机器人。它们有固定的毛病（爱跟注的从不弃牌、松凶的诈唬太多），蓝图不用针对也能赢。
-  这不说明它能赢会打牌的人：16 分钟的训练、10 档的牌力、两三种下注尺寸，都很粗。
-- 每手筹码重置成 100 个大盲。命令行里筹码是连着打的，一方变短或变深以后，蓝图还是按 100 个大盲学到的打法在打。
-- 对手下很小的注（比如十分之一底池）会被当成半池或满池，蓝图会弃掉一些其实该跟的牌。人可以利用这一点。
+- It beat three rule-based bots that **never change their play**. They have fixed faults (the calling station never folds, the loose-aggressive one bluffs too much), and the blueprint wins without having to exploit them.
+  This does not show that it can beat people who know how to play: 16 minutes of training, 10 buckets of hand strength and two or three bet sizes are all very coarse.
+- Every hand resets the stacks to 100 bb. On the command line the stacks carry over from hand to hand, and once one side gets short or deep the blueprint still plays the strategy it learned for 100 bb.
+- A very small bet from the opponent (say one-tenth of the pot) is treated as half pot or pot, and the blueprint folds some hands that should really call. A human can take advantage of this.
 
-## 第四阶段：用神经网络代替策略表（完成）
+## Phase 4: a neural network in place of the strategy table (done)
 
-表格方法的两个限制：决策点一多就存不下；每格各学各的，相近的局面不能互相借鉴，所以牌必须先人工并成档。
-这一阶段用一个神经网络代替那张表（Deep CFR），直接看真牌。抽样、遗憾、按遗憾出牌都不变，变的只有一处：
-遗憾不再记在表里，而是把每次走到的“局面 + 遗憾”存进样本池，定期训练网络去拟合它。
+Two limits of the tabular method: with too many infosets the table cannot be stored; and every cell learns on its own, so similar spots cannot borrow from each other, which is why cards must first be merged into buckets by hand.
+This phase replaces the table with a neural network (Deep CFR) that looks at the real cards directly. Sampling, regret and playing in proportion to regret all stay the same. Only one thing changes:
+regret is no longer kept in a table; instead every "spot + regret" reached is stored in a sample memory, and a network is trained regularly to fit it.
 
-目标：不靠牌力分档的单挑德州 AI，接进同一张牌桌，显著赢过三种规则机器人；争取不输给第三阶段的表格 AI（不保证）。
+Goal: a heads-up hold'em AI that does not rely on hand strength buckets, plugs into the same table and clearly beats the three rule-based bots; and, if possible, does not lose to the Phase 3 tabular AI (no promise).
 
-| 步骤 | 内容 | 怎么算做完 | 状态 |
+| Step | What | When it counts as done | Status |
 |---|---|---|---|
-| 1 | PyTorch 入门：训练一个网络，看牌猜牌力 | 在没见过的牌上，猜的和真实牌力平均差不到 3 个点 | 完成 |
-| 2 | Deep CFR 的最小版：在 Kuhn、Leduc 上用网络代替遗憾表 | 用第二阶段的可剥削度量，接近表格版 | 完成（Kuhn 接近；Leduc 差 2.5 倍，原因已知） |
-| 3 | 网络直接看两张牌，学“全下或弃牌” | 13×13 的表和公开答案对照 | 完成 |
-| 4 | 把德州的牌和下注过程编码成网络的输入，量速度 | 小方案上能训练，训练速度够用 | 完成 |
-| 5 | 在缩小版德州上正式训练（牌不再分档） | 训练曲线稳定，模型能保存和读取 | 完成 |
-| 6 | 接回牌桌，和规则机器人、表格 AI 实打 | 显著赢三种规则机器人；报告对表格 AI 的输赢 | 完成（三个都显著赢；对表格 AI 每百手输 14 个大盲） |
+| 1 | PyTorch basics: train a network that looks at cards and guesses hand strength | On unseen cards, the guess is less than 3 points from the true hand strength on average | Done |
+| 2 | Minimal Deep CFR: a network in place of the regret table on Kuhn and Leduc | Measured with the Phase 2 exploitability, close to the tabular version | Done (close on Kuhn; 2.5 times worse on Leduc, cause known) |
+| 3 | The network looks at the two cards directly and learns "push/fold" | The 13×13 chart is compared with the published answer | Done |
+| 4 | Encode hold'em cards and the betting sequence as network input, measure speed | It trains on a small scheme, and training is fast enough | Done |
+| 5 | The real training run on the scaled-down hold'em (cards no longer bucketed) | The training curve is steady; the model can be saved and loaded | Done |
+| 6 | Back to the table, playing the rule-based bots and the tabular AI for real | Clearly beats the three rule-based bots; reports the result against the tabular AI | Done (clearly beats all three; loses 14 bb/100 to the tabular AI) |
 
-需要 PyTorch 的代码都在 `src/holdem/deep/` 下，依赖放在单独的组里（`uv run --group ml ...`，`pnpm poker:net` 已经带上）。
-游戏、规则机器人、表格 AI 仍然只用标准库，有测试守着。
+All code that needs PyTorch is under `src/holdem/deep/`, and the dependency is in a separate group (`uv run --group ml ...`; `pnpm poker:net` already includes it).
+The game, the rule-based bots and the tabular AI still use only the standard library, and tests guard this.
 
-### 第 1 步：第一个神经网络——看牌猜牌力（`deep/strength.py`）
+### Step 1: the first neural network: look at cards, guess hand strength (`deep/strength.py`)
 
 ```bash
-pnpm poker:net --train                       # 训练 cards 网络：24 遍数据，约 2 分钟
-pnpm poker:net --train 24 --model flat       # 训练对照用的 flat 网络，约 1 分钟
-pnpm poker:net                               # 两个网络的误差、训练曲线、几手牌的例子
-pnpm poker:net --hand "9h 8h" "7h 6h 2c"     # 一手牌：算出来的 和 网络猜的
-pnpm poker:net --truth                       # 答案本身有多准
+pnpm poker:net --train                       # train the cards network: 24 passes over the data, about 2 minutes
+pnpm poker:net --train 24 --model flat       # train the flat network used for comparison, about 1 minute
+pnpm poker:net                               # the two networks' errors, training curves, a few example hands
+pnpm poker:net --hand "9h 8h" "7h 6h 2c"     # one hand: the computed value and the network's guess
+pnpm poker:net --truth                       # how accurate the answers themselves are
 ```
 
-要先有牌池（`pnpm poker:buckets --build 400000`）。这一步和 CFR 无关，只为学会 PyTorch 的基本功。
+The deal pool must exist first (`pnpm poker:buckets --build 400000`). This step has nothing to do with CFR; it is only for learning the basics of PyTorch.
 
-**题目**：给两张底牌和 3～5 张公共牌，猜牌力（对一个随机对手的胜率，第三阶段第 4 步算的那个数）。
-例子是现成的：牌池里 40 万手牌，每手两个人、三条街 = 240 万个“牌 → 牌力”。
+**The task**: given two hole cards and 3-5 board cards, guess the hand strength (equity against a random opponent, the number computed in Phase 3 step 4).
+The samples are ready-made: 400K hands in the deal pool, two players and three streets per hand = 2.4M "cards → hand strength" pairs.
 
-**五个词**：
+**Five words**:
 
-- **例子**：一道题配一个答案。这里题是 7 个数（2 张底牌 + 5 个公共牌的位置，没发的填 52），答案是牌力。
-- **网络**：一个带几万到几十万个可调数字（参数）的函数。输入一手牌，输出一个 0～1 的数。一开始参数是随机的，猜的都在 50% 上下。
-- **损失**：猜的和答案差多少（差的平方，取平均）。越小越好。
-- **训练**：拿一批例子（4096 个）→ 猜 → 算损失 → 算出每个参数往哪边挪能让损失变小（梯度）→ 挪一小步。重复。
-  把全部例子过一遍叫“一遍”（epoch）。
-- **考试**：最后 10% 的牌局（4 万手，24 万个例子）训练时不看，只用来量误差。
-  网络背下见过的题不算本事，在**没见过的牌**上猜得准才算。按牌局切，同一手牌的六个例子不会一边一半。
+- **Sample**: one question paired with one answer. Here the question is 7 numbers (2 hole cards + 5 board card slots, with 52 for cards not dealt yet) and the answer is the hand strength.
+- **Network**: a function with tens to hundreds of thousands of adjustable numbers (parameters). A hand goes in, a number from 0 to 1 comes out. At first the parameters are random and every guess is around 50%.
+- **Loss**: how far the guess is from the answer (the difference squared, averaged). Smaller is better.
+- **Training**: take a batch of samples (4096) → guess → compute the loss → work out which way to move each parameter to make the loss smaller (the gradient) → move a small step. Repeat.
+  Going through all the samples once is called a "pass" (epoch).
+- **Test**: the last 10% of the deals (40K hands, 240K samples) are not looked at during training and are only used to measure the error.
+  A network that memorises the questions it has seen has learned nothing; what counts is guessing well on **unseen cards**. The split is by deal, so the six samples of one hand never end up half on each side.
 
-**把牌交给网络的两种写法**，网络大小差不多，结果差很多：
+**Two ways of handing the cards to the network**. The networks are about the same size, and the results are very different:
 
-| 写法 | 参数 | 训练 | 考试平均误差 | 翻牌 | 转牌 | 河牌 |
+| Encoding | Parameters | Training | Average test error | Flop | Turn | River |
 |---|---|---|---|---|---|---|
-| `flat`：104 个 0/1（哪两张是底牌、哪几张是公共牌） | 9.3 万 | 24 遍，65 秒 | 2.13 个点 | 1.93 | 2.08 | 2.38 |
-| `cards`：每张牌一个向量 = 牌 + 点数 + 花色 | 18.6 万 | 24 遍，117 秒 | **1.46 个点** | 1.69 | 1.69 | 1.00 |
+| `flat`: 104 values of 0/1 (which two are hole cards, which are board cards) | 93K | 24 passes, 65 seconds | 2.13 points | 1.93 | 2.08 | 2.38 |
+| `cards`: one vector per card = card + rank + suit | 186K | 24 passes, 117 seconds | **1.46 points** | 1.69 | 1.69 | 1.00 |
 
-（1 个点 = 胜率差 0.01。什么都不学、永远猜平均数的话是 21 个点。）
+(1 point = a difference of 0.01 in equity. Learning nothing and always guessing the mean gives 21 points.)
 
-`flat` 得自己发现“♠A 和 ♥A 点数一样”“这三张是同一个花色”；`cards` 里点数和花色的向量是所有牌共用的，
-等于提前告诉网络“牌有点数和花色”，同样的数据学得快得多：`cards` 第 2 遍（2.91）就接近 `flat` 第 12 遍（2.72）。
-**怎么把问题交给网络，比网络多大更要紧**——第 4 步给德州的局面编码时用的就是这个经验。
+`flat` has to discover by itself that "♠A and ♥A have the same rank" and "these three cards are the same suit"; in `cards` the rank and suit vectors are shared by all cards,
+which amounts to telling the network in advance that "cards have ranks and suits", and it learns much faster from the same data: `cards` on pass 2 (2.91) is already close to `flat` on pass 12 (2.72).
+**How you hand the problem to the network matters more than how big the network is**. Step 4 uses this lesson when encoding hold'em spots.
 
-**没有死记硬背**：最后一遍，训练时的平均误差 1.41，考试 1.46，几乎一样。
+**No rote memorisation**: on the last pass the average error is 1.41 on training data and 1.46 on the test, almost the same.
 
-**网络比它学的答案还准**：翻牌、转牌的答案是抽 500 次估出来的，自己就有误差。挑 300 个考试例子，抽 2 万次算出精确得多的牌力来比：
-牌池里的答案离它平均 1.60 个点，网络猜的离它平均 **0.65 个点**。
-原因：每个答案的误差有正有负，网络见过大量相近的牌，学到的是它们的平均，噪声互相抵消了。
-所以翻牌、转牌的考试误差卡在 1.7 上下不是网络不行，是考卷的答案只有这么准；河牌的答案是精确的，误差一直降到 1.0。
+**The network is more accurate than the answers it learned from**: the flop and turn answers are estimated from 500 samples and have their own error. Take 300 test samples and compute a much more exact hand strength from 20K samples to compare:
+the answers in the pool are 1.60 points away from it on average, and the network's guesses are **0.65 points** away on average.
+The reason: the error in each answer is sometimes positive and sometimes negative, the network has seen a great many similar hands, and what it learns is their average, so the noise cancels out.
+So the flop and turn test error being stuck around 1.7 is not the network's fault; the answers on the test paper are only that accurate. The river answers are exact, and the error goes all the way down to 1.0.
 
-**不准的地方**：少见的牌型。比如 9♥8♥ 在 7♥6♥2♣ 上（同花顺听牌），精确牌力约 66.8%，`cards` 猜 70.6%。
+**Where it is inaccurate**: rare kinds of hands. For example 9♥8♥ on 7♥6♥2♣ (a straight flush draw): the exact hand strength is about 66.8%, and `cards` guesses 70.6%.
 
-**速度**：`cards` 算一手牌约 33 微秒；精确地算一次牌力要 1～3 毫秒。
+**Speed**: `cards` takes about 33 microseconds per hand; computing hand strength exactly once takes 1-3 milliseconds.
 
-### 第 2 步：Deep CFR 的最小版（`deep/cfr.py`）
+### Step 2: minimal Deep CFR (`deep/cfr.py`)
 
 ```bash
-pnpm poker:deep kuhn --train                 # 300 轮，约 1 分钟
-pnpm poker:deep leduc --train                # 300 轮，约 3 分钟
-pnpm poker:deep leduc                        # 和表格版对照、学到的策略、训练曲线（kuhn 同理）
-pnpm poker:deep leduc --train --steps 3000   # 每轮多训练几步：更准、更慢
-pnpm poker:leduc --opponent cfr --algo deep  # 和它打一局
+pnpm poker:deep kuhn --train                 # 300 iterations, about 1 minute
+pnpm poker:deep leduc --train                # 300 iterations, about 3 minutes
+pnpm poker:deep leduc                        # comparison with the tabular version, the learned strategy, the training curve (same for kuhn)
+pnpm poker:deep leduc --train --steps 3000   # more training steps per iteration: more accurate, slower
+pnpm poker:leduc --opponent cfr --algo deep  # play a game against it
 ```
 
-先在 Kuhn、Leduc 上做，因为这两个游戏量得出可剥削度，对错一眼看得出。
+It is done on Kuhn and Leduc first, because exploitability can be measured in these two games and right or wrong shows at a glance.
 
-**和表格版抽样 CFR（`toy/mccfr.py`）比，只改了一处：遗憾记在哪。** 抽样的走法、遗憾的算法都没变。
+**Compared with tabular sampled CFR (`toy/mccfr.py`), only one thing changed: where regret is kept.** The sampling walk and the way regret is computed did not change.
 
-| | 表格版 | 网络版 |
+| | Tabular version | Network version |
 |---|---|---|
-| 算出一份遗憾之后 | 加进表里这个决策点的那一格 | 当成一个例子（决策点 → 各动作的遗憾）存进**样本池** |
-| 每一轮结束 | 什么都不用做 | 训练一个**遗憾网络**去拟合池子里的例子 |
-| 下一轮要用遗憾时 | 查表 | 问网络 |
-| 最后要的平均打法 | 另一张表累加每轮的打法 | 每轮的打法也存进一个池子，最后训练一个**打法网络**去拟合 |
+| After a regret has been computed | Add it to this infoset's cell in the table | Store it as a sample (infoset → regret of each action) in the **sample memory** |
+| At the end of every iteration | Nothing to do | Train a **regret network** to fit the samples in the memory |
+| When the next iteration needs regrets | Look up the table | Ask the network |
+| The average strategy wanted at the end | Another table adds up each iteration's strategy | Each iteration's strategy is also stored in a memory, and at the end a **policy network** is trained to fit it |
 
-网络学到的是“这个决策点上各动作的遗憾平均是多少”，等于表里那个数除以轮数；按遗憾出牌只看比例，所以效果一样。
+What the network learns is "the average regret of each action at this infoset", which equals the number in the table divided by the number of iterations; playing by regret only looks at proportions, so the effect is the same.
 
-**几个零件**：
+**A few parts**:
 
-- **编码**（`KeyEncoder`）：决策点的名字（如 `KQ:bc/x`）按位置拆成一行 0/1：第 1 张牌是什么、第 2 张是什么、
-  第 1 个动作是什么……牌相同或前几个动作相同的决策点，输入有一部分相同，网络靠这个举一反三。Leduc 是 29 格。
-  网络看到的只有决策点的名字，所以天然不会偷看对手的牌。
-- **样本池**（`Memory`）：装满（20 万个）以后，新例子随机顶掉旧的（蓄水池抽样），池子里始终是见过的所有例子的公平抽样。
-- **按轮数加权**：第 t 轮的例子权重是 t，越靠后的轮次越重要。
-- **网络**：两层隐藏层，每层 64 个。Kuhn 4868 个参数，Leduc 6405 个。
+- **Encoding** (`KeyEncoder`): the name of an infoset (such as `KQ:bc/x`) is split by position into one row of 0/1: what the 1st card is, what the 2nd card is,
+  what the 1st action is, and so on. Infosets with the same cards or the same first few actions share part of their input, and this is how the network generalises. Leduc is 29 cells.
+  The network sees only the infoset's name, so by construction it cannot peek at the opponent's card.
+- **Sample memory** (`Memory`): once it is full (200K samples), a new sample replaces a random old one (reservoir sampling), so the memory is always a fair sample of everything seen.
+- **Weighting by iteration**: samples from iteration t have weight t, so later iterations count more.
+- **Network**: two hidden layers of 64 units each. 4868 parameters for Kuhn, 6405 for Leduc.
 
-**结果**（各跑 3 次，随机种子不同）：
+**Results** (3 runs each, with different random seeds):
 
-| 游戏 | 乱打 | 网络版 Deep CFR | 表格版抽样 CFR，同样多次抽样 | 网络版用时 | 表格版用时 |
+| Game | Random | Network Deep CFR | Tabular sampled CFR, same number of traversals | Network time | Tabular time |
 |---|---|---|---|---|---|
-| Kuhn（300 轮 × 每人 100 次） | 0.458 | 0.009 / 0.009 / 0.010 | 0.007 / 0.004 / 0.003 | 58 秒 | 0.3 秒 |
-| Leduc（300 轮 × 每人 300 次） | 2.374 | 0.135 / 0.116 / 0.111 | 0.052 / 0.044 / 0.046 | 190 秒 | 4 秒 |
+| Kuhn (300 iterations × 100 traversals per player) | 0.458 | 0.009 / 0.009 / 0.010 | 0.007 / 0.004 / 0.003 | 58 seconds | 0.3 seconds |
+| Leduc (300 iterations × 300 traversals per player) | 2.374 | 0.135 / 0.116 / 0.111 | 0.052 / 0.044 / 0.046 | 190 seconds | 4 seconds |
 
-Kuhn 上学到的打法和教科书逐行对得上（后手拿 J 诈唬 31%，答案是 1/3；先手平均每手 −0.055，理论值 −0.0556）。
-Leduc 从乱打的 2.37 降到 0.12 左右，比表格版差 2.5 倍；学到的规律是对的（成对时主动、没成对时牌越小弃得越多、拿 J 比拿 Q 诈唬多）。
+On Kuhn the learned strategy matches the textbook line by line (the second player bluffs with J 31% of the time, the answer is 1/3; the first player averages −0.055 per hand, theoretical value −0.0556).
+Leduc drops from 2.37 for random play to about 0.12, 2.5 times worse than the tabular version; the patterns it learned are right (aggressive with a pair, folding more the lower the card without a pair, bluffing more with J than with Q).
 
-**小游戏上网络版又慢又不如表格准，这是预料之中的**：288 个决策点的表只要记 672 个数，查表没有误差。
-这一步只为确认“用网络代替表”这条路走得通。网络的用处在表装不下、局面必须互相借鉴的时候。
+**On small games the network version is both slow and less accurate than the table, and this was expected**: a table for 288 infosets only has to hold 672 numbers, and a table lookup has no error.
+This step only confirms that "a network in place of the table" is a workable road. The network is useful when the table does not fit and spots have to borrow from each other.
 
-**差距从哪来**：把同一批样本精确地平均（等于一张表）、别的都不变，Leduc 300 轮是 0.06～0.08。
-所以差的那一截是网络拟合得不够准。打法接近最优时，各动作的遗憾都在 0 附近，一点误差就会改变打法。
-实验里量出来有用的三件事（Leduc，300 轮）：
+**Where the gap comes from**: average the same samples exactly (which equals a table) and change nothing else, and Leduc at 300 iterations gives 0.06-0.08.
+So the rest of the gap is the network not fitting accurately enough. When the strategy is near optimal, the regrets of all actions are close to 0, and a small error changes the strategy.
+Three things that measurably helped in experiments (Leduc, 300 iterations):
 
-| 做法 | 可剥削度 |
+| Approach | Exploitability |
 |---|---|
-| 学习率固定，每轮训练 300 步 | 0.37 |
-| 学习率逐步减小到接近 0，每轮从头训练 1000 步，都不后悔时出遗憾最大的动作 | 0.087 |
-| 同上，但每轮接着上一轮的网络继续练 | 0.12 |
+| Fixed learning rate, 300 training steps per iteration | 0.37 |
+| Learning rate decreasing gradually to near 0, 1000 training steps from scratch per iteration, play the action with the largest regret when no action has positive regret | 0.087 |
+| Same as above, but each iteration continues training the previous iteration's network | 0.12 |
 
-（这张表是开发时的单次实验，最终打法用样本的精确平均来算，所以比上面正式结果的数字低一些。）
+(This table is from single runs during development, and the final strategy there is computed from the exact average of the samples, so the numbers are a little lower than the official results above.)
 
-- **学习率要逐步减小**：遗憾样本运气成分很大，步子一直那么大，网络会跟着最后几批样本晃。Kuhn 上固定学习率卡在 0.03，减小后到 0.015。
-- **每轮从头训练**（论文的做法）：每一轮的误差互不相干，平均起来会抵消；接着上一轮练，同一个偏差会一直带下去。
-- **都不后悔时出最大的，不平均出**（论文的做法）：−0.01 和 +0.01 本来没区别，按“平均出”却会得到完全不同的打法。
-  离线对比，这一条让网络定出的打法和精确平均的差距小了一半。
+- **The learning rate must decrease gradually**: regret samples carry a lot of luck, and with steps that stay the same size the network swings along with the last few batches. On Kuhn a fixed learning rate got stuck at 0.03; decreasing it reached 0.015.
+- **Train from scratch every iteration** (as the paper does): the errors of different iterations are unrelated and cancel out when averaged; continuing from the previous iteration carries the same bias along forever.
+- **When no action has positive regret, play the largest one, not a uniform mix** (as the paper does): −0.01 and +0.01 are really no different, yet a "uniform mix" rule would give completely different strategies.
+  In an offline comparison, this alone halved the gap between the strategy the network produces and the exact average.
 
-**还能怎么补**（Leduc，同一个随机种子，默认设置是 0.135、190 秒）：
+**What else could close the gap** (Leduc, same random seed; the default setting gives 0.135 in 190 seconds):
 
-| 改什么 | 可剥削度 | 用时 |
+| What changes | Exploitability | Time |
 |---|---|---|
-| 每轮训练 3000 步（`--steps 3000`），仍是 300 轮 | 0.095 | 422 秒 |
-| 跑 1000 轮（`--train 1000`），仍是每轮 1000 步 | 0.097 | 545 秒 |
+| 3000 training steps per iteration (`--steps 3000`), still 300 iterations | 0.095 | 422 seconds |
+| Run 1000 iterations (`--train 1000`), still 1000 steps per iteration | 0.097 | 545 seconds |
 
-两条路都只换来三成左右的改进，要多花两三倍时间，离表格版的 0.05 还有一倍。
-小游戏上不值得再追；到德州上（第 5 步）决策点多到表装不下，账才会倒过来。
+Both roads buy only about a 30% improvement for two or three times the time, and are still about double the tabular version's 0.05.
+On small games it is not worth chasing further; on hold'em (step 5), where there are too many infosets for a table, the balance tips the other way.
 
-### 第 3 步：网络直接看两张牌，学“全下或弃牌”（`deep/pushfold.py`）
+### Step 3: the network looks at the two cards directly and learns "push/fold" (`deep/pushfold.py`)
 
 ```bash
-pnpm poker:deep pushfold --train               # cards 网络，每人 10 个大盲，30 轮，约 1 分钟
-pnpm poker:deep pushfold --train --model flat  # 对照：什么都不告诉网络
-pnpm poker:deep pushfold                       # 和表格对照、它学没学会“花色不重要”、13×13 的表、公开答案
-pnpm poker:deep pushfold --train --stack 20    # 换成 20 个大盲（看的时候也加 --stack 20）
-pnpm poker:pushfold --show --algo deep         # 原来的命令行也能看它学到的 13×13
+pnpm poker:deep pushfold --train               # cards network, 10 bb each, 30 iterations, about 1 minute
+pnpm poker:deep pushfold --train --model flat  # comparison: tell the network nothing
+pnpm poker:deep pushfold                       # comparison with the tables, whether it learned "suits do not matter", the 13×13 chart, the published answer
+pnpm poker:deep pushfold --train --stack 20    # switch to 20 bb (also add --stack 20 when viewing)
+pnpm poker:pushfold --show --algo deep         # the original command line can also show the 13×13 it learned
 ```
 
-**这一步第一次看到网络的用处。** 第三阶段学“全下或弃牌”时，先把 1326 种两张牌并成了 169 类。
-“花色本身没有大小，只有是不是同花有意义”这条知识是人告诉程序的。这里不告诉：
-游戏发真的两张牌（`RawPushFold`），决策点的名字就是这两张牌（`AsKd:` 是小盲，`AsKd:p` 是大盲面对全下），
-一共 1326 × 2 = 2652 个。算法就是第 2 步的 `DeepCFR`，一行没改，只换了编码器和网络。
+**This step is the first time the network shows its use.** When Phase 3 learned "push/fold", it first merged the 1326 two-card hands into 169 classes.
+The knowledge that "suits themselves have no ranking, only suited or not matters" was told to the program by a human. Here it is not told:
+the game deals two real cards (`RawPushFold`), and the name of an infoset is just those two cards (`AsKd:` is the small blind, `AsKd:p` is the big blind facing an all-in),
+1326 × 2 = 2652 in all. The algorithm is `DeepCFR` from step 2, not changed by a single line; only the encoder and the network were swapped.
 
-**结果**（每人 10 个大盲，各 3 次；可剥削度单位是大盲，乱打是 0.499）：
+**Results** (10 bb each, 3 runs each; exploitability is in bb, and random play is 0.499):
 
-| | 抽样 10 万次 | 抽样 30 万次 | 同一类里不同花色的牌，打法平均差多少 | 用时 |
+| | 100K traversals | 300K traversals | Average strategy difference between hands of the same class with different suits | Time |
 |---|---|---|---|---|
-| 网络 `cards`（8851 个参数） | 0.009～0.010 | **0.0032～0.0036** | 4.5%～5.1% | 42 秒 |
-| 网络 `flat`（7811 个参数） | 0.030～0.035 | 0.026～0.028 | 约 10% | 37 秒 |
-| 表格，真牌 2652 格（各学各的） | 0.043～0.046 | 0.018～0.020 | 约 23% | 2 秒 |
-| 表格，人工并成 169 类（338 格） | 0.008～0.010 | 0.0034～0.0042 | 0（并在一起了） | 1.5 秒 |
+| Network `cards` (8851 parameters) | 0.009-0.010 | **0.0032-0.0036** | 4.5%-5.1% | 42 seconds |
+| Network `flat` (7811 parameters) | 0.030-0.035 | 0.026-0.028 | about 10% | 37 seconds |
+| Table, real cards, 2652 cells (each learns on its own) | 0.043-0.046 | 0.018-0.020 | about 23% | 2 seconds |
+| Table, merged by hand into 169 classes (338 cells) | 0.008-0.010 | 0.0034-0.0042 | 0 (they are merged) | 1.5 seconds |
 
-- **网络看真牌，和人工并好类的表格一样准；比不并类的表格准 5 倍。** 表格的每一格各学各的：
-  A♠K♠ 学到的东西帮不了 A♥K♥，每种牌都要自己攒够样本。网络的参数是所有牌共用的，自己发现了哪些牌该一样对待。
-- **它确实学会了“花色不重要”**：80% 的类里，不同花色的牌打法相差不到 5%（例如 AKs 的 4 种都是 100%，72o 的 12 种都是 0%）。
-  差得多的都是边界牌：全下和弃牌差不多一样好，怎么选都不吃亏。同花和不同花的差别（Q5s 全下九成上下，Q5o 一到三成）也是它自己学到的。
-- **和公开答案对照**（把同一类的牌取平均排成 13×13）：小盲全下 57.6%（答案 56.6%），大盲跟注 37.7%（答案 38.5%），
-  两个座位各 169 类里都是 164 类一致，不一致的全是边界牌。20 个大盲：全下 40.4% / 跟注 21.5%（答案 40.9% / 21.7%），可剥削度 0.0056。
-- 跑到 100 万次抽样（100 轮，约 2 分钟）：网络 0.0020，真牌表格 0.0070，169 类表格 0.0016。
+- **The network looking at real cards is as accurate as the table with hand-merged classes, and 5 times more accurate than the table without merging.** Every cell of a table learns on its own:
+  what A♠K♠ learns cannot help A♥K♥, and every hand has to collect enough samples for itself. The network's parameters are shared by all hands, and it discovered by itself which hands should be treated the same.
+- **It really did learn that "suits do not matter"**: in 80% of the classes, hands with different suits differ by less than 5% in strategy (for example all 4 kinds of AKs are 100%, all 12 kinds of 72o are 0%).
+  The ones that differ a lot are all borderline hands: going all-in and folding are about equally good, and either choice costs nothing. The difference between suited and offsuit (Q5s goes all-in around 90% of the time, Q5o 10% to 30%) is also something it learned by itself.
+- **Comparison with the published answer** (averaging the hands of each class into a 13×13 chart): the small blind goes all-in with 57.6% (answer 56.6%), the big blind calls with 37.7% (answer 38.5%),
+  and in each seat 164 of the 169 classes agree; the ones that do not are all borderline hands. At 20 bb: all-in 40.4% / call 21.5% (answer 40.9% / 21.7%), exploitability 0.0056.
+- Run to 1M traversals (100 iterations, about 2 minutes): network 0.0020, real-card table 0.0070, 169-class table 0.0016.
 
-**怎么把牌交给网络，又一次比别的都要紧。** 四种做法，其余完全相同（30 万次抽样）：
+**Once again, how the cards are handed to the network matters more than anything else.** Four approaches, everything else exactly the same (300K traversals):
 
-| 两张牌怎么交给网络 | 可剥削度 | 备注 |
+| How the two cards are handed to the network | Exploitability | Notes |
 |---|---|---|
-| `flat`：52 格 0/1，手里是哪两张 | 0.026～0.028 | 连“A♠ 和 A♥ 点数相同”都得自己发现 |
-| 每张牌 = 点数向量 + 花色向量，两张**相加** | 0.011～0.013 | 22 学错了（见下） |
-| 同上，两张**并排**（大的在前） | 0.0042～0.0046 | |
-| 同上，**相加，再配上“相减后平方”**（现在的 `cards`） | **0.0032～0.0036** | 和 169 类表格持平 |
+| `flat`: 52 cells of 0/1, which two cards are in hand | 0.026-0.028 | Even "A♠ and A♥ have the same rank" has to be discovered by itself |
+| Each card = rank vector + suit vector, the two cards **added** | 0.011-0.013 | Learned 22 wrong (see below) |
+| Same as above, the two cards **side by side** (higher card first) | 0.0042-0.0046 | |
+| Same as above, **added, plus "the difference squared"** (the current `cards`) | **0.0032-0.0036** | Level with the 169-class table |
 
-只相加时，“是不是对子”得每个点数分别去学。22 只占全部牌的 0.45%，又和别的带 2 的烂牌长得像，
-网络把它当烂牌弃了（正确是全下）：**举一反三也会反错**。相减的那一截在点数相同或花色相同时正好是 0，
-对子和同花一眼就看得出，22 就对了。第 4 步给德州的 5～7 张牌编码时要记住这一点：光把牌的向量加起来，牌和牌之间的关系会丢。
+With addition only, "is it a pair" has to be learned separately for every rank. 22 is only 0.45% of all hands and also looks like the other junk hands with a 2,
+so the network folded it as junk (the right play is all-in): **generalising can also generalise wrongly**. The difference part is exactly 0 when the ranks are the same or the suits are the same,
+so pairs and suited hands show at a glance, and 22 comes out right. Remember this in step 4 when encoding hold'em's 5-7 cards: just adding the card vectors together loses the relations between cards.
 
-**量尺**（`Yardstick`）：真牌版的可剥削度，用 1326 × 1326 的大表精确算（numpy，不抽样）。
-打法不看花色时，它和第三阶段的可剥削度读数完全一样（有测试）。
+**The yardstick** (`Yardstick`): exploitability for real cards, computed exactly with a big 1326 × 1326 table (numpy, no sampling).
+When the strategy ignores suits, it reads exactly the same as the Phase 3 exploitability (there is a test).
 
-**还差的**：样本少的时候（3 轮 3 万次）网络是 0.07，不如 169 类表格的 0.02——轮数太少，和网络无关。
-这个游戏每人只做一次决定；真正的德州有四条街，那是第 4、5 步的事。
+**Still missing**: with few samples (3 iterations, 30K traversals) the network scores 0.07, worse than the 169-class table's 0.02; that is too few iterations and has nothing to do with the network.
+In this game each player makes only one decision; real hold'em has four streets, which is the business of steps 4 and 5.
 
-### 第 4 步：把德州的决策点交给网络，量速度（`deep/hunl.py`）
+### Step 4: handing hold'em infosets to the network, measuring speed (`deep/hunl.py`)
 
 ```bash
-pnpm poker:deep holdem                                    # 一个决策点怎么变成一行数；网络多大
-pnpm poker:deep holdem --spot "As Kd" "7h 6h 2c" pc/xp    # 换一个决策点看
-pnpm poker:deep holdem --reader                           # 先教会看牌（约 20 秒），存到 data/models/reader.pt
-pnpm poker:deep holdem --speed                            # 抽样、问网络、训练各要多久
-pnpm poker:deep holdem --try 30                           # 小规模试训练 30 轮（约 2 分钟），再和乱打、和表格 AI 对打
-pnpm poker:deep holdem --try 30 --scratch                 # 对照：不用先练好的看牌部分，全部从头学
+pnpm poker:deep holdem                                    # how an infoset becomes a row of numbers; how big the network is
+pnpm poker:deep holdem --spot "As Kd" "7h 6h 2c" pc/xp    # look at another infoset
+pnpm poker:deep holdem --reader                           # teach it to read cards first (about 20 seconds), saved to data/models/reader.pt
+pnpm poker:deep holdem --speed                            # how long sampling, asking the network and training each take
+pnpm poker:deep holdem --try 30                           # small trial training of 30 iterations (about 2 minutes), then play against random and against the tabular AI
+pnpm poker:deep holdem --try 30 --scratch                 # comparison: no pre-trained card reader, learn everything from scratch
 ```
 
-默认的下注方案是 `p/3`（满池、全下，每条街最多加注 3 次），因为随代码带的表格 AI 就是这个方案，可以同桌对打；
-`--sizes hp --cap 3` 换方案。`--reader`、`--try` 要先有牌池（`pnpm poker:buckets --build 400000`）。
+The default betting scheme is `p/3` (pot, all-in, at most 3 raises per street), because the tabular AI shipped with the code uses this scheme and the two can play at the same table;
+`--sizes hp --cap 3` switches scheme. `--reader` and `--try` need the deal pool first (`pnpm poker:buckets --build 400000`).
 
-游戏还是第三阶段的缩小版单挑德州，只是牌不再分档：决策点里写的是看得到的每一张牌，
-比如 `AsKd7h6h2c:pc/xp`（`raw_game`）。这样的决策点在 p/3 上约有 5×10¹³ 个，没有表装得下。
+The game is still the scaled-down heads-up hold'em from Phase 3, only the cards are no longer bucketed: an infoset spells out every card you can see,
+for example `AsKd7h6h2c:pc/xp` (`raw_game`). There are about 5×10¹³ such infosets on p/3, and no table can hold them.
 
-**一个决策点变成一行数**（`StateEncoder`，p/3 上一共 95 个数）：
+**An infoset becomes a row of numbers** (`StateEncoder`, 95 numbers in all on p/3):
 
-| 段 | 多少个数 | 是什么 |
+| Part | How many numbers | What it is |
 |---|---|---|
-| 牌 | 7 | 2 张底牌 + 5 个公共牌位置的编号，没发的填 52（第 1 步的格式）。编号怎么变成向量由网络管 |
-| 下注过程 | 4 条街 × 5 个位置 × 4 种动作 = 80 | 第几条街的第几个动作是什么，是哪个就把哪一格写成 1（第 2 步的办法），不丢信息 |
-| 现成的数 | 8 | 第几条街（4 格）、坐哪个位置、底池多大（取对数）、跟注要付底池的几分之几、手里还剩多少 |
+| Cards | 7 | The ids of 2 hole cards + 5 board card slots, with 52 for cards not dealt yet (the step 1 format). Turning ids into vectors is the network's job |
+| Betting sequence | 4 streets × 5 positions × 4 kinds of action = 80 | What the n-th action on which street is; the matching cell is set to 1 (the step 2 method), with no information lost |
+| Ready-made numbers | 8 | Which street (4 cells), which seat, how big the pot is (as a logarithm), what fraction of the pot a call costs, how much is left in hand |
 
-网络（`HoldemNet`，9.7 万个参数）：牌的那一段先各自变成向量、按底牌 / 翻牌 / 转牌 / 河牌加起来、过两层；
-下注的那一段过一层；两边接在一起再过两层，输出每个动作一个数。
+The network (`HoldemNet`, 97K parameters): in the card part each card first becomes a vector, the vectors are added up by hole cards / flop / turn / river, and go through two layers;
+the betting part goes through one layer; the two sides are joined and go through two more layers, giving one number per action.
 
-这一步量出来三件事，都直接决定第 5 步怎么做。
+This step measured three things, and each directly decides how step 5 is done.
 
-**1. 问网络要攒着问。** 网络问一次 41 微秒，查表不到 1 微秒；一次问 1000 个决策点只要 0.5 毫秒。
-所以 `DeepCFR(batched=True)` 换了一种走法（`_sweep`）：1000 次抽样一起往下走，同一层里轮到对手的局面攒成一批，
-问一次网络；自己的决策点等全部走完再一批问完。算出来的东西和原来一个个走（`_walk`）一样，
-在 Kuhn、Leduc、全下或弃牌上都对过（Leduc 0.1235 对 0.1238，全下或弃牌 0.0033 对 0.0034）。
+**1. Questions to the network should be asked in batches.** Asking the network once takes 41 microseconds, while a table lookup takes under 1 microsecond; asking about 1000 infosets at once takes only 0.5 milliseconds.
+So `DeepCFR(batched=True)` uses a different walk (`_sweep`): 1000 traversals go down together, the states in the same layer where it is the opponent's turn are collected into one batch
+and the network is asked once; the learner's own infosets wait until everything has been walked and are then asked in one batch. What it computes is the same as the original one-by-one walk (`_walk`),
+and this was checked on Kuhn, Leduc and push/fold (Leduc 0.1235 vs 0.1238, push/fold 0.0033 vs 0.0034).
 
-| 走法（p/3） | 每个局面 | 每秒抽样 |
+| Walk (p/3) | Per state | Traversals per second |
 |---|---|---|
-| 网络，一个个问 | 27 微秒 | 1,900 次 |
-| 网络，攒着问 | 3.6 微秒 | 13,700 次 |
-| 表格（牌分 10 档） | 0.7 微秒 | 39,400 次 |
+| Network, asked one at a time | 27 microseconds | 1,900 |
+| Network, asked in batches | 3.6 microseconds | 13,700 |
+| Table (cards in 10 buckets) | 0.7 microseconds | 39,400 |
 
-**2. 从头学看牌太慢。** Deep CFR 每一轮都从头训练遗憾网络（第 2 步量过，接着练更差）。
-可是“看懂 7 张牌”本身就要练很久。拿第 1 步的考题（看牌猜牌力）按每轮训练的方式练，在没见过的牌上的平均误差：
+**2. Learning to read cards from scratch is too slow.** Deep CFR trains the regret network from scratch every iteration (measured in step 2: continuing is worse).
+But "understanding 7 cards" takes a long time to train by itself. Take the step 1 test question (look at cards, guess hand strength) and train it the per-iteration way; the average error on unseen cards:
 
-| 训练步数（每步 512 个例子） | 1000 | 3000 | 10000 |
+| Training steps (512 samples per step) | 1000 | 3000 | 10000 |
 |---|---|---|---|
-| 平均误差（点） | 7.2（河牌 11.2） | 3.5 | 2.2 |
+| Average error (points) | 7.2 (river 11.2) | 3.5 | 2.2 |
 
-每轮 1000 步的话，网络连河牌是什么牌都看不准，更别说从又少又吵的遗憾样本里学。
-第 3 步有用的“两两比一比”、点数花色各数几张、每张牌先过一层，这里都试了：7 张牌时没有用（2.1～2.4，和不加一样）。
+At 1000 steps per iteration the network cannot even tell what hand it has on the river, let alone learn from regret samples that are few and noisy.
+The things that helped in step 3, "comparing cards pair by pair", counting how many of each rank and suit, and passing each card through a layer first, were all tried here: with 7 cards they do not help (2.1-2.4, the same as without them).
 
-**3. 办法：先教会看牌。** `train_reader` 用第 1 步的考题把网络看牌的那半截练好（1 万步，18 秒，误差 1.95 个点），存下来。
-以后每一轮的新网络直接装上这半截并冻住，只从头学“看懂了牌以后怎么打”（6.1 万个参数）。
-牌仍然不分档：那半截输出的是 128 个数，不是一个档。
+**3. The fix: teach it to read cards first.** `train_reader` uses the step 1 test question to train the card-reading half of the network (10K steps, 18 seconds, error 1.95 points) and saves it.
+After that, every iteration's new network gets this half installed and frozen, and only learns from scratch "how to play once the cards are understood" (61K parameters).
+The cards are still not bucketed: that half outputs 128 numbers, not a bucket.
 
-在 p/3 上各练 30 轮、每轮每人抽样 3000 次（共 9 万次，约 2 分钟），再和随代码带的表格 AI（10 档，练了 920 万轮）打 1 万手牌，
-每手换位置打两遍。平均每手输多少个大盲（越少越好）：
+On p/3, train 30 iterations each with 3000 traversals per player per iteration (90K in all, about 2 minutes), then play 10K deals against the tabular AI shipped with the code (10 buckets, trained 9.2M iterations),
+each deal twice with the seats swapped. Average bb lost per hand (less is better):
 
-| | 对表格 AI，每手 |
+| | vs tabular AI, per hand |
 |---|---|
-| 网络，看真牌，从头学看牌 | −1.62 ±0.14 |
-| 表格（牌分 10 档），同样抽样 9 万次 | −0.79～−0.99 ±0.12 |
-| **网络，看真牌，看牌部分先练好**（3 次） | **−0.24～−0.48 ±0.09** |
+| Network, real cards, learning to read cards from scratch | −1.62 ±0.14 |
+| Table (cards in 10 buckets), the same 90K traversals | −0.79 to −0.99 ±0.12 |
+| **Network, real cards, card reader trained first** (3 runs) | **−0.24 to −0.48 ±0.09** |
 
-排查时还做了两个对照（2 万手牌，±0.06～0.11）：
+Two more comparisons were made while investigating (20K deals, ±0.06-0.11):
 
-| 抽样次数 | 表格（10 档） | 网络，从头学看牌 | 网络，输入换成分好的档 | 看牌部分先练好、接着练 | 看牌部分先练好、冻住 |
+| Traversals | Table (10 buckets) | Network, learning to read cards from scratch | Network, input replaced by ready-made buckets | Card reader trained first, then trained further | Card reader trained first, frozen |
 |---|---|---|---|---|---|
-| 3 万 | −1.47 | −1.98 | −0.84 | −1.17 | −0.56 |
-| 9 万 | −0.95 | −1.68 | −0.57 | −1.01 | −0.31 |
-| 30 万 | −0.66 | −1.21 | −0.64 | −0.51 | −0.23 |
-| 100 万 | −0.20 | | | | |
+| 30K | −1.47 | −1.98 | −0.84 | −1.17 | −0.56 |
+| 90K | −0.95 | −1.68 | −0.57 | −1.01 | −0.31 |
+| 300K | −0.66 | −1.21 | −0.64 | −0.51 | −0.23 |
+| 1M | −0.20 | | | | |
 
-- **网络本身没问题**：把输入换成分好的档，同样抽样次数下它比表格还好。差距全在“从头学看牌”上。
-- **冻住比接着练好**，也更快（训练一步 0.6 毫秒，从头学是 1.0 毫秒）。
-- **先练好的看牌部分比 10 档强**：同样 9 万次抽样，−0.31 对 −0.57。表格要练到 30～100 万次才到这个水平。
-- 把网络加大（宽 256）、每轮多练（3000 步）对“从头学看牌”都没有帮助。
+- **The network itself is fine**: with the input replaced by ready-made buckets, it is even better than the table at the same number of traversals. The whole gap is in "learning to read cards from scratch".
+- **Frozen is better than training further**, and also faster (one training step takes 0.6 milliseconds, against 1.0 milliseconds from scratch).
+- **The pre-trained card reader is better than 10 buckets**: at the same 90K traversals, −0.31 vs −0.57. The table needs 300K-1M traversals to reach this level.
+- Making the network bigger (width 256) or training more per iteration (3000 steps) did not help "learning to read cards from scratch".
 
-对乱打的对手，各种打法每手都赢 2～4 个大盲，这一列只用来确认“它在学”，不能比强弱。
+Against the random opponent every strategy wins 2-4 bb per hand; that column is only used to confirm "it is learning" and cannot rank them.
 
-**时间花在哪**（p/3，30 轮 × 每人 3000 次抽样）：抽样 68 秒，训练遗憾网络 55 秒。打得越像样，一次抽样走得越深
-（遗憾样本从每次抽样 9 个涨到 12 个以上），所以抽样的时间会随轮数增加。
+**Where the time goes** (p/3, 30 iterations × 3000 traversals per player): sampling 68 seconds, training the regret network 55 seconds. The better the play, the deeper one traversal goes
+(regret samples rise from 9 per traversal to over 12), so sampling time grows with the number of iterations.
 
-**还差的，留给第 5 步**：只在 p/3 上练了 2 分钟，离表格 AI 还差 0.3 个大盲一手；量尺只有“和表格 AI 对打”这一把；
-样本池每个例子存 95 个数（100 万个例子约 380 MB），正式训练前可以把牌那一段换成先算好的 128 个数来省时间；
-模型的保存和读取还没做。
+**Still missing, left for step 5**: it trained for only 2 minutes on p/3 and is still 0.3 bb per hand behind the tabular AI; the only yardstick is "playing the tabular AI";
+the sample memory stores 95 numbers per sample (about 380 MB for 1M samples), and before the real training run the card part could be replaced by the 128 precomputed numbers to save time;
+saving and loading models is not done yet.
 
-### 第 5 步：正式训练（`deep/train.py`）
+### Step 5: the real training run (`deep/train.py`)
 
 ```bash
-pnpm poker:deep train              # 看练到哪了：训练表、曲线、被针对的结果、翻前打法
-pnpm poker:deep train 16           # 再练 16 分钟（接着上次的；加 --fresh 重新开始）
-pnpm poker:deep train --curve      # 每份快照和乱打的对手、和表格 AI 各打 2 万手
-pnpm poker:deep train --exploit    # 专门练一个针对它的对手（默认 10 万轮），同样的办法也量一下表格 AI
+pnpm poker:deep train              # see how far it has got: training table, curve, exploiter result, preflop strategy
+pnpm poker:deep train 16           # train 16 more minutes (resumes from last time; add --fresh to start over)
+pnpm poker:deep train --curve      # every snapshot plays 20K hands each against the random opponent and the tabular AI
+pnpm poker:deep train --exploit    # train an exploiter against it (100K iterations by default), and measure the tabular AI the same way
 ```
 
-要先有牌池和先练好的看牌部分（`pnpm poker:buckets --build 400000`、`pnpm poker:deep holdem --reader`）。
-默认方案还是 `p/3`，`--sizes hp --cap 3` 换方案；每个方案的文件各放一个目录。
+The deal pool and the pre-trained card reader must exist first (`pnpm poker:buckets --build 400000`, `pnpm poker:deep holdem --reader`).
+The default scheme is still `p/3`, and `--sizes hp --cap 3` switches scheme; each scheme's files go in their own directory.
 
-算法没有新东西：第 2 步的 `DeepCFR`（攒着问），第 4 步的编码器和网络（看牌的半截先练好、冻住）。
-这一步补的是“练得久”需要的三样东西，都在 `data/models/<方案>-deep/` 下（不进版本库）：
+The algorithm has nothing new: `DeepCFR` from step 2 (asked in batches), the encoder and network from step 4 (the card-reading half trained first and frozen).
+What this step adds is the three things needed to "train for a long time", all under `data/models/<scheme>-deep/` (not in version control):
 
-| 文件 | 是什么 |
+| File | What it is |
 |---|---|
-| `checkpoint.pkl` | 训练现场：三个样本池、两个遗憾网络、随机数的状态（`DeepCFR.state()` / `restore()`）。下次从断的地方接着练，结果和一口气练下来一模一样（有测试）。样本池装满时约 1.3 GB |
-| `policy.pt` | 模型：平均打法的网络，400 KB。文件里带着下注方案和网络大小，`load_policy(path)` 读回来就是一个能上桌的打法，不需要别的文件 |
-| `snapshots/` | 训练到 30 秒、1 分钟、2 分钟……（每次翻倍）各留一份模型，画曲线用 |
-| `training.json`、`curve.json`、`exploit.json` | 训练表和两把量尺的结果 |
+| `checkpoint.pkl` | The training state: three sample memories, two regret networks, the random number state (`DeepCFR.state()` / `restore()`). Next time it resumes from where it stopped, and the result is exactly the same as training in one go (there is a test). About 1.3 GB when the sample memories are full |
+| `policy.pt` | The model: the average strategy network, 400 KB. The file carries the betting scheme and the network size, and `load_policy(path)` reads it back as a strategy ready to sit at the table, with no other file needed |
+| `snapshots/` | One copy of the model kept at 30 seconds, 1 minute, 2 minutes... of training (doubling each time), used to draw the curve |
+| `training.json`, `curve.json`, `exploit.json` | The training table and the results of the two yardsticks |
 
-训练时间只算抽样和训练遗憾网络；留快照（训练一次打法网络）另算，每次约一分半钟。
+Training time counts only sampling and training the regret network; taking a snapshot (training the policy network once) is counted separately, about a minute and a half each time.
 
-**两把量尺**
+**Two yardsticks**
 
-1. **曲线**（`--curve`）：每份快照和乱打的对手、和随代码带的表格 AI 各打几万手，每手换位置打两遍。
-   对表格 AI 的输赢是主要的一把尺：它是个固定的、够强的参照，训练中途的每份快照都和它比。
-2. **被针对**（`--exploit`）：把模型固定住，专门练一个针对它的对手（`Exploiter`，第三阶段那个办法，
-   被针对的一方换成了网络），看它平均每手能赢走多少。同样的办法、同样的轮数也针对表格 AI 练一个，放在一起比。
-   针对者自己看 10 档的牌、查表学习，找到的只是漏洞的一部分，所以这个数是下限；轮数相同才能互相比。
+1. **The curve** (`--curve`): every snapshot plays tens of thousands of hands each against the random opponent and the tabular AI shipped with the code, each deal twice with the seats swapped.
+   The result against the tabular AI is the main yardstick: it is a fixed, strong enough reference, and every snapshot along the way is compared with it.
+2. **Being exploited** (`--exploit`): freeze the model and train an exploiter against it (`Exploiter`, the Phase 3 method,
+   with the network now as the side being exploited), and see how much it can win per hand on average. An exploiter is trained against the tabular AI with the same method and the same number of iterations, and the two are put side by side.
+   The exploiter itself sees cards in 10 buckets and learns with a table, so it finds only part of the leaks and this number is a lower bound; the numbers can only be compared when the iteration counts are the same.
 
-**训练设置是怎么定的**
+**How the training settings were chosen**
 
-先各练 4 分钟试了五组（对表格 AI，各打 4 万手，标准误差 0.04～0.05；这一轮打法网络还是每步 512 个例子）：
+First, five settings were tried with 4 minutes of training each (against the tabular AI, 40K hands each, standard error 0.04-0.05; in this round the policy network still used 512 samples per step):
 
-| 每轮每人抽样 | 遗憾网络练几步 | 4 分钟练了几轮 | 每手输给表格 AI |
+| Traversals per player per iteration | Regret network steps | Iterations in 4 minutes | Loss per hand to the tabular AI |
 |---|---|---|---|
 | 3,000 | 1,000 | 50 | 0.28 |
 | 10,000 | 1,000 | 28 | 0.28 |
@@ -898,134 +900,134 @@ pnpm poker:deep train --exploit    # 专门练一个针对它的对手（默认 
 | 10,000 | 4,000 | 17 | 0.39 |
 | 30,000 | 2,000 | 12 | 0.39 |
 
-前三组分不出高下，而且第一组从 1 分钟到 4 分钟一直停在 0.28。卡在哪，用第三组的训练现场查了一下：
+The first three cannot be told apart, and the first one stayed at 0.28 all the way from 1 minute to 4 minutes. To find where it was stuck, the third setting's training state was examined:
 
-| 同一份训练现场，换一种办法得到打法 | 每手输给表格 AI |
+| Same training state, a different way of getting the strategy | Loss per hand to the tabular AI |
 |---|---|
-| 打法网络：2 万步，每步 512 个例子（原来的做法） | 0.25 |
-| 打法网络：6 万步，每步 512 个 | 0.21 |
-| 打法网络：1 万步，每步 4,096 个 | 0.19 |
-| 打法网络：2 万步，每步 4,096 个 | 0.13 |
-| 打法网络：5 千步，每步 16,384 个 | 0.14 |
-| 不用打法网络，直接按最后一轮的遗憾网络出牌 | 0.14 |
+| Policy network: 20K steps, 512 samples per step (the original way) | 0.25 |
+| Policy network: 60K steps, 512 per step | 0.21 |
+| Policy network: 10K steps, 4,096 per step | 0.19 |
+| Policy network: 20K steps, 4,096 per step | 0.13 |
+| Policy network: 5K steps, 16,384 per step | 0.14 |
+| No policy network, play directly from the last iteration's regret network | 0.14 |
 
-**短板是最后那个打法网络，不是前面的训练**：同样的样本，让它每一步多看几倍的例子，输的就少一半。
-打法样本是各轮打法的记录，同一类局面在不同轮次的答案不一样，每步看得少，网络就跟着那一小批晃。
-所以默认设置定为：每轮每人抽样 1 万次、遗憾网络 2,000 步（每步 512 个）、打法网络 2 万步（每步 4,096 个）。
+**The weak link is the policy network at the end, not the training before it**: with the same samples, letting it see several times more samples per step halves the loss.
+Policy samples are a record of each iteration's strategy, and the same kind of spot has different answers in different iterations; when each step sees few of them, the network swings along with that small batch.
+So the default settings became: 10K traversals per player per iteration, 2,000 steps for the regret network (512 per step), 20K steps for the policy network (4,096 per step).
 
-另外两个试过没用的：
+Two other things that were tried and did not help:
 
-- 出牌时把概率很小的动作砍掉（门槛 5%～30%）：打法网络练好以后，砍不砍都在 0.12～0.16 之间，分不出来。
-- 遗憾网络也加大到每步 2,048 个例子：同样 4 分钟只能练 9～15 轮，输 0.44～0.60，更差。遗憾网络每轮都重练，轮数更要紧。
+- Cutting off actions with very small probability when playing (threshold 5%-30%): once the policy network is well trained, it is between 0.12 and 0.16 with or without the cut, and no difference shows.
+- Also raising the regret network to 2,048 samples per step: the same 4 minutes only fit 9-15 iterations and it loses 0.44-0.60, which is worse. The regret network is retrained every iteration, so the number of iterations matters more.
 
-**结果**（`p/3`，单核，训练 16 分钟，另有 6 次留快照共约 13 分钟）：
+**Results** (`p/3`, single core, 16 minutes of training, plus 6 snapshots taking about 13 minutes in total):
 
-| 训练了 | 轮数 | 抽样次数（每人） | 对乱打，每手 | 对表格 AI，每手 |
+| Trained for | Iterations | Traversals (per player) | vs Random, per hand | vs tabular AI, per hand |
 |---|---|---|---|---|
-| 34 秒 | 5 | 5 万 | +3.63 | −0.80 |
-| 62 秒 | 8 | 8 万 | +3.17 | −0.57 |
-| 2 分钟 | 16 | 16 万 | +2.23 | −0.34 |
-| 4 分钟 | 33 | 33 万 | +1.89 | −0.15 |
-| 8 分钟 | 65 | 65 万 | +1.93 | −0.22 |
-| 16 分钟 | 130 | 130 万 | +1.86 | −0.11 |
+| 34 seconds | 5 | 50K | +3.63 | −0.80 |
+| 62 seconds | 8 | 80K | +3.17 | −0.57 |
+| 2 minutes | 16 | 160K | +2.23 | −0.34 |
+| 4 minutes | 33 | 330K | +1.89 | −0.15 |
+| 8 minutes | 65 | 650K | +1.93 | −0.22 |
+| 16 minutes | 130 | 1.3M | +1.86 | −0.11 |
 
-各打 4 万手，对表格 AI 那一列的标准误差是 0.04～0.06。曲线一路往下，最后两三个点之间的起伏在误差范围内。
-练了 16 分钟的网络每手输给表格 AI 0.11 个大盲（表格 AI 当时也练了 16 分钟，920 万轮）；第 4 步练 2 分钟时是 0.24～0.48。
-对乱打的那一列越练越小是正常的：乱打的对手最怕的是一味加注，越接近均衡的打法反而赢它赢得少。
+40K hands each; the standard error of the tabular AI column is 0.04-0.06. The curve goes down all the way, and the ups and downs between the last two or three points are within the error.
+The network trained for 16 minutes loses 0.11 bb per hand to the tabular AI (which had also trained for 16 minutes at the time, 9.2M iterations); after 2 minutes of training in step 4 it was 0.24-0.48.
+It is normal for the random column to shrink with training: what a random opponent fears most is constant raising, and a strategy closer to equilibrium actually wins less from it.
 
-**被针对**（针对者各练 10 万轮，再打 4 万手，平均每手被赢走多少个大盲）：
+**Being exploited** (each exploiter trains 100K iterations, then plays 40K hands; average bb won from the target per hand):
 
-| 被针对的 | 每手被赢走 |
+| Target | Won from it per hand |
 |---|---|
-| 网络（看真牌，练了 16 分钟） | 0.77 ±0.07 |
-| 表格 AI（牌分 10 档） | −0.43 ±0.05（针对者反而输） |
-| 乱打 | 11.83 ±0.17 |
+| Network (real cards, trained 16 minutes) | 0.77 ±0.07 |
+| Tabular AI (cards in 10 buckets) | −0.43 ±0.05 (the exploiter loses instead) |
+| Random | 11.83 ±0.17 |
 
-**这把尺说的和上一把不一样**：正面打，网络只比表格 AI 差一点；但专门针对它练 10 万轮，每手能赢走 0.77 个大盲，
-同样的预算在表格 AI 身上找不到便宜。也就是说网络的打法里有漏洞，表格 AI 的打法碰不到这些漏洞，专门找就能找到。
-可能的原因（没有逐个验证）：网络在很少走到的局面上是“猜”的，而表格在走到过的每一格上都是实打实攒出来的数；
-打法网络还是有拟合误差；翻前的 13×13 表也看得出噪声（比如 82s 加注 37%）。
-这是下一步最该查的地方，也是为什么只用一把尺不够。
+**This yardstick says something different from the previous one**: head to head, the network is only a little worse than the tabular AI; but an exploiter trained against it for 100K iterations wins 0.77 bb per hand,
+while the same budget finds nothing to gain from the tabular AI. In other words the network's strategy has leaks that the tabular AI's play never runs into, but that can be found by looking for them on purpose.
+Possible reasons (not checked one by one): in spots that are rarely reached the network is "guessing", while every cell of the table that was reached holds numbers actually accumulated there;
+the policy network still has fitting error; and noise shows in the preflop 13×13 chart too (for example 82s raises 37%).
+This is the first thing to investigate next, and it is also why one yardstick is not enough.
 
-**还差的**：只在 `p/3` 上练了 16 分钟、单核；被针对的那个数还没查原因；留快照太慢（训练打法网络一次一分半钟，
-时间主要花在每一步都把牌重新过一遍冻住的看牌部分，可以先算好存着）；还没有和规则机器人在真牌桌上打过（第 6 步）。
+**Still missing**: it trained for only 16 minutes on `p/3`, on a single core; the cause of the exploited number has not been investigated; taking snapshots is too slow (training the policy network once takes a minute and a half,
+and most of the time goes into passing the cards through the frozen card reader again at every step, which could be precomputed and stored); it has not yet played the rule-based bots at the real table (step 6).
 
-**读回来用**（第 6 步接回牌桌就靠这个）：
+**Loading it for use** (this is what step 6 relies on to get back to the table):
 
 ```python
 from holdem.deep.train import load_policy, spot
 
-meta, player = load_policy(path)          # 说明（方案、练了多久……），和一个能上桌的打法
-spot(player, "AsKd7h6h2c:pc/xp")          # 这个决策点上各动作的概率
+meta, player = load_policy(path)          # the description (scheme, how long it trained...) and a strategy ready to sit at the table
+spot(player, "AsKd7h6h2c:pc/xp")          # the probability of each action at this infoset
 ```
 
-写对的证据（`tests/test_deep_train.py`）：练 2 轮、存盘、读回来再练 2 轮，样本池和网络的每一个数都和一口气练 4 轮相同
-（一个个问和攒着问两种走法都测）；模型读回来，答案和训练时的网络一样；接着练以上次存下来的设置为准；
-对手一有机会就弃牌时，针对者学得会每手都下注。
+Evidence that it is right (`tests/test_deep_train.py`): train 2 iterations, save, load and train 2 more, and every number in the sample memories and the networks is the same as training 4 iterations in one go
+(both walks, one at a time and in batches, are tested); a loaded model gives the same answers as the network during training; resuming goes by the settings saved last time;
+when the opponent folds at every chance, the exploiter learns to bet every hand.
 
-### 第 6 步：接回牌桌（`deep/agent.py`）
+### Step 6: back to the table (`deep/agent.py`)
 
 ```bash
-pnpm poker:deep arena                          # 网络 对 三种规则机器人和表格 AI，各 2 万手牌 × 2 遍（约 1 分半钟）
-pnpm poker:deep arena --vs random --deals 2000 # 换对手、少打一点
-pnpm poker:deep arena --hero net:p3-deep       # 用自己训练的模型（data/models/ 下的目录名）
-pnpm poker:deep play                           # 你自己和网络单挑（等价于 poker --bots n）
+pnpm poker:deep arena                          # network vs the three rule-based bots and the tabular AI, 20K deals × 2 each (about a minute and a half)
+pnpm poker:deep arena --vs random --deals 2000 # another opponent, fewer hands
+pnpm poker:deep arena --hero net:p3-deep       # use a model you trained (a directory name under data/models/)
+pnpm poker:deep play                           # you play heads-up against the network (same as poker --bots n)
 ```
 
-`deep arena` 就是第三阶段的对打场（`arena.py`），多认识了 `net` 和 `net:名字` 两种机器人，默认的主角换成网络。
+`deep arena` is the Phase 3 arena (`arena.py`) that also knows two more kinds of bot, `net` and `net:name`, with the default hero switched to the network.
 
-**结果**（真引擎，每手 100 个大盲重新开始，同样的 2 万手牌 × 2 遍，单位：每百手赢多少个大盲 ± 标准误差）：
+**Results** (real engine, every hand starts again at 100 bb, the same 20K deals × 2; unit: bb/100 won ± standard error):
 
-| 对手 | 网络（p/3，练了 16 分钟） | 表格 AI（p3-k10，第三阶段的数） |
+| Opponent | Network (p/3, trained 16 minutes) | Tabular AI (p3-k10, the Phase 3 numbers) |
 |---|---|---|
-| 爱跟注 | +97.6 ±8.7 | +136.2 ±8.2 |
-| 紧凶 | +52.1 ±5.6 | +50.8 ±4.9 |
-| 松凶 | +122.0 ±9.5 | +120.5 ±8.8 |
-| 乱打 | +144.5 ±9.2 | +188.0 ±10.2 |
-| 两个直接打 | −14.3 ±5.6 | |
+| Calling station | +97.6 ±8.7 | +136.2 ±8.2 |
+| Tight-aggressive | +52.1 ±5.6 | +50.8 ±4.9 |
+| Loose-aggressive | +122.0 ±9.5 | +120.5 ±8.8 |
+| Random | +144.5 ±9.2 | +188.0 ±10.2 |
+| The two against each other | −14.3 ±5.6 | |
 
-这一阶段的目标——**不靠牌力分档，显著赢三种规则机器人**——达成：最接近的一场（对紧凶）也超过 9 倍误差。
-“争取不输给表格 AI”没有做到，差得不多：直接打每百手输 14 个大盲（2.5 倍误差，算显著），和第 5 步在缩小版牌桌上量的
-每手 0.11 个大盲是同一个数；对紧凶、松凶打平，对爱跟注和乱打这两个“不怎么弃牌”的对手赢得少（少 39 和 44 个大盲每百手）。
-为什么偏偏是这两个对手，没有查。
+The goal of this phase, **clearly beating the three rule-based bots without hand strength buckets**, is reached: even the closest match (against Tight-aggressive) is more than 9 times the error.
+"If possible, not losing to the tabular AI" was not achieved, though not by much: head to head it loses 14 bb/100 (2.5 times the error, which counts as significant), the same number as the
+0.11 bb per hand measured at the scaled-down table in step 5; it ties against Tight-aggressive and Loose-aggressive, and wins less against Calling station and Random, the two opponents that "do not fold much" (39 and 44 bb/100 less).
+Why exactly these two opponents was not investigated.
 
-**网络机器人每次行动做的事**（`NetBot.act(view)`）和蓝图机器人一样是三件，只有第 2 件不同。
-所以第 1、3 件和“对不上时的保守打法”从 `BlueprintBot` 里抽了出来，放进两者共用的 `TreeBot`：
+**What the network bot does on every action** (`NetBot.act(view)`) is the same three things as the blueprint bot, and only the 2nd differs.
+So the 1st and 3rd, and "the conservative play when nothing matches", were pulled out of `BlueprintBot` and put into `TreeBot`, which both share:
 
 ```python
 class NetBot(TreeBot):
-    def key(self, view, node):                 # 看得到的牌原样写进决策点："QsJdQh8c3d:pc/x"
+    def key(self, view, node):                 # the visible cards go into the infoset as they are: "QsJdQh8c3d:pc/x"
         return raw_cards(view.hole, view.board) + ":" + node.history
 
-    def probs(self, view, node):               # 问网络：这个点上能做的动作各出多少
+    def probs(self, view, node):               # ask the network: how often to play each action available at this node
         return self.player.ask(self.key(view, node), self.tree.expand(node).actions)
 ```
 
-| | 表格 AI | 网络 |
+| | Tabular AI | Network |
 |---|---|---|
-| 翻牌后怎么认牌 | 现算牌力，查是 10 档里的第几档 | 不算，每张牌原样交给网络 |
-| 一次行动要多久 | 翻前 2 微秒，翻牌后约 900 微秒（算牌力） | 都是约 50 微秒 |
-| 答不上来的时候 | 表里没有这个决策点（对规则机器人约 0%） | 没有：什么牌都答得上来 |
-| 走出下注树 | 对规则机器人不到 0.1%，对乱打的 2%～4% | 一样 |
-| 随代码带的文件 | `data/blueprint.json.gz`，111 KB | `data/policy.pt`，393 KB |
+| How it reads cards after the flop | Computes hand strength on the spot and finds which of the 10 buckets it is | Computes nothing; every card goes to the network as it is |
+| How long one action takes | 2 microseconds preflop, about 900 microseconds after the flop (computing hand strength) | About 50 microseconds everywhere |
+| When it has no answer | The infoset is not in the table (about 0% against the rule-based bots) | Never: it has an answer for any cards |
+| Leaving the betting tree | Less than 0.1% against the rule-based bots, 2%-4% against the random one | The same |
+| File shipped with the code | `data/blueprint.json.gz`, 111 KB | `data/policy.pt`, 393 KB |
 
-**不依赖 PyTorch 的规矩还在**：`arena.py` 和 `cli.py` 只在真的用到网络时才装载 `holdem.deep.agent`，
-没装 PyTorch 时其余的照常能用（`poker --bots n` 会提示怎么运行）。那条“其余模块不装载 torch”的测试没有改。
+**The rule of not depending on PyTorch still holds**: `arena.py` and `cli.py` load `holdem.deep.agent` only when the network is really used,
+and without PyTorch installed everything else works as usual (`poker --bots n` tells you how to run it). The test that "the other modules do not load torch" was not changed.
 
-写对的证据（`tests/test_deep_agent.py`）：在训练用的游戏里随机走 200 手，同一手牌在真引擎上重放，每个决策点机器人拼出来的
-名字都和训练时的一模一样（网络在牌桌上看到的，就是它训练时看到的）；网络给的动作变成合法的筹码数；走出下注树时不问网络；
-对手的底牌和没发的牌换掉，决定不变；随代码带的模型对规则机器人打 150 手，引擎不报错、筹码守恒；对乱打的 1500 手牌显著赢。
+Evidence that it is right (`tests/test_deep_agent.py`): walk 200 random hands in the training game and replay the same hands on the real engine, and at every infoset the name the bot builds
+is exactly the same as in training (what the network sees at the table is what it saw in training); the actions the network gives become legal chip amounts; the network is not asked when play leaves the betting tree;
+swapping the opponent's hole cards and the undealt cards does not change the decision; the model shipped with the code plays 150 hands against the rule-based bots with no engine error and chips conserved; over 1500 deals against the random opponent it clearly wins.
 
-**诚实的边界**（第三阶段第 6 步的三条照样成立：对手不会变招、每手重置成 100 个大盲、很小的注会被认大）：
+**Honest limits** (the three from Phase 3 step 6 still apply: the opponents never change their play, every hand resets to 100 bb, very small bets are read as bigger):
 
-- 正面打只差一点，但第 5 步量出来它**更容易被针对**（专门练的对手每手赢走 0.77 个大盲，同样的预算在表格 AI 身上找不到便宜）。
-  规则机器人不会针对谁，所以这一步的数字看不出这个差别；会学习的对手就不一样了。
-- 只练了 16 分钟、单核、`p/3`（只会满池和全下两种加注）。网络的好处——不用人工分档、决策点再多也装得下——
-  要在更细的下注方案、更长的训练上才显得出来；这里表格 AI 用同样的时间还是略强。
-- 网页版（`web/`）在浏览器里跑的是 Pyodide，没有 PyTorch，所以暂时请不了网络 AI。
-  要请的话需要把网络的前向计算用 numpy 重写一遍（麻将项目做过同样的事）。
+- Head to head it is only a little behind, but step 5 measured that it is **easier to exploit** (an exploiter wins 0.77 bb per hand from it, while the same budget finds nothing to gain from the tabular AI).
+  The rule-based bots do not exploit anyone, so the numbers in this step do not show this difference; an opponent that learns would be another matter.
+- It trained for only 16 minutes, on a single core, on `p/3` (only two raise sizes, pot and all-in). The network's advantages, no hand-made buckets and room for any number of infosets,
+  only show with finer betting schemes and longer training; here the tabular AI is still slightly stronger in the same time.
+- The web version (`web/`) runs Pyodide in the browser and has no PyTorch, so for now it cannot invite the Network AI.
+  To invite it, the network's forward pass would have to be rewritten in numpy (the mahjong project did the same thing).
 
-**第四阶段到这里结束。** 往下能做的：查清被针对的原因；训练更久（多核、把冻住的看牌部分先算好）；更细的下注方案；
-把模型导出成 numpy 给网页版用。
+**Phase 4 ends here.** What could be done next: find out why it can be exploited; train longer (several cores, precomputing the frozen card reader); finer betting schemes;
+export the model to numpy for the web version.
 
-这一阶段之外，表格版还能低成本变强的地方：多训练、更快收敛的 CFR 变体、把牌力从一个数扩成“现在强 / 以后可能强”两个数、档数切细。
+Outside this phase, places where the tabular version could still get stronger cheaply: more training, CFR variants that converge faster, expanding hand strength from one number to two ("strong now" / "may be strong later"), and cutting more buckets.

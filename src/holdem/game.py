@@ -1,13 +1,13 @@
-"""无限注德州的牌局引擎：发牌、下注轮、边池、结算。
+"""Game engine for no-limit hold'em: dealing, betting rounds, side pots, settling.
 
-这里不打印、不读输入，也不知道谁是人谁是机器人。外面的循环是：
+Nothing here prints or reads input, or knows who is human and who is a bot. The outer loop is:
 
     while not game.hand_over:
-        view = game.view(game.to_act)      # 只含这个座位看得到的信息
-        game.apply(player.act(view))       # 校验并推进
+        view = game.view(game.to_act)      # only what this seat can see
+        game.apply(player.act(view))       # validate and advance
 
-规则：盲注固定；最小加注 = 上一次完整加注的增量；不足额的全下不重新打开加注；
-没人跟的部分退回；边池按投入分层；平分时多出的零头给庄家左手边第一个赢家。
+Rules: fixed blinds; minimum raise = the size of the last full raise; a short all-in does not reopen raising;
+the uncalled part is returned; side pots are layered by contribution; the odd chip of a split goes to the first winner left of the button.
 """
 
 from __future__ import annotations
@@ -22,13 +22,13 @@ STREETS = ("preflop", "flop", "turn", "river")
 
 
 class IllegalAction(ValueError):
-    """动作不合法。message 是可以直接给人看的中文原因。"""
+    """The action is not legal. message is a plain-English reason that can be shown to a person as is."""
 
 
 @dataclass(frozen=True)
 class Action:
     kind: str        # fold / check / call / raise
-    amount: int = 0  # 只有 raise 用：把自己这条街的总投入加到多少（下注也算 raise）
+    amount: int = 0  # raise only: the total to bring my bet on this street up to (a bet counts as a raise too)
 
 
 FOLD = Action("fold")
@@ -42,19 +42,19 @@ def RAISE(to: int) -> Action:
 
 @dataclass(frozen=True)
 class Legal:
-    """轮到某人时能做什么。"""
+    """What a player can do when it is their turn."""
     fold: bool
     check: bool
-    call: int       # 跟注要补多少筹码；0 = 没人下注，过牌即可
-    raise_min: int  # 加注到的下限；0 = 现在不能加注
-    raise_max: int  # 加注到的上限（全下）
+    call: int       # chips needed to call; 0 = nobody has bet, a check is enough
+    raise_min: int  # lowest raise-to amount; 0 = no raise allowed right now
+    raise_max: int  # highest raise-to amount (all-in)
 
 
 @dataclass(frozen=True)
 class View:
-    """一个座位能看到的全部信息。机器人和提示只能拿到它，拿不到 Game。
+    """Everything one seat can see. Bots and hints only get this, never the Game.
 
-    注意这里没有别人的底牌，也没有还没发出来的牌。
+    Note there are no other players' hole cards here, and no cards that have not been dealt yet.
     """
     seat: int
     hole: tuple[int, int]
@@ -65,13 +65,13 @@ class View:
     button: int
     sb: int
     bb: int
-    pot: int                  # 底池总额，含这条街已经下的注
-    stacks: tuple[int, ...]   # 每人手里还剩的筹码
-    bets: tuple[int, ...]     # 每人这条街已投入
-    in_hand: tuple[bool, ...]  # 还没弃牌
-    current_bet: int          # 这条街的最高投入
-    legal: Legal | None       # 没轮到这个座位时是 None
-    history: tuple[tuple[int, int, str, int], ...]  # 本手的公开动作：(街, 座位, 动作, 加到多少)
+    pot: int                  # total pot, including bets already made on this street
+    stacks: tuple[int, ...]   # chips each player still has behind
+    bets: tuple[int, ...]     # what each player has put in on this street
+    in_hand: tuple[bool, ...]  # has not folded
+    current_bet: int          # highest bet on this street
+    legal: Legal | None       # None when it is not this seat's turn
+    history: tuple[tuple[int, int, str, int], ...]  # public actions this hand: (street, seat, action, raised to)
 
     @property
     def opponents(self) -> int:
@@ -83,22 +83,22 @@ class HandResult:
     showdown: bool
     pot_total: int
     pots: tuple[dict, ...]   # {"amount": 120, "eligible": [0, 1], "winners": {0: 120}}
-    shown: dict              # 摊牌亮出的牌：座位 -> (底牌, 牌力)
-    deltas: tuple[int, ...]  # 每人这手净输赢
+    shown: dict              # cards shown at showdown: seat -> (hole cards, hand strength)
+    deltas: tuple[int, ...]  # each player's net win or loss this hand
 
 
 class Game:
     def __init__(self, names, stack: int = 200, sb: int = 1, bb: int = 2,
                  seed: int | None = None, button: int | None = None):
         if not 2 <= len(names) <= 9:
-            raise ValueError("需要 2~9 个玩家")
+            raise ValueError("Need 2-9 players")
         self.names = list(names)
         self.n = len(names)
         self.sb, self.bb = sb, bb
         self.stacks = [stack] * self.n
         self.rng = random.Random(seed)
         first = self.rng.randrange(self.n) if button is None else button
-        self.button = (first - 1) % self.n  # start_hand 会先把庄往下移一位
+        self.button = (first - 1) % self.n  # start_hand moves the button one seat on first
         self.hand_no = 0
         self.hand_over = True
         self.to_act: int | None = None
@@ -107,25 +107,25 @@ class Game:
         self.board: list[int] = []
         self.holes: list[list[int] | None] = [None] * self.n
 
-    # ---- 一手牌的开始 ----
+    # ---- Starting a hand ----
 
     def can_start(self) -> bool:
         return sum(1 for s in self.stacks if s > 0) >= 2
 
     def start_hand(self, holes: dict | None = None, board: list[int] | None = None) -> None:
-        """发一手新牌。holes / board 可以指定一部分牌（测试用），其余随机。"""
+        """Deal a new hand. holes / board can fix some of the cards (for tests); the rest are random."""
         if not self.hand_over:
-            raise RuntimeError("上一手还没打完")
+            raise RuntimeError("The previous hand is not finished yet")
         if not self.can_start():
-            raise RuntimeError("至少要两个人有筹码")
+            raise RuntimeError("At least two players need chips")
         n = self.n
         self.hand_no += 1
         self.in_hand = [s > 0 for s in self.stacks]
         self.button = self._next_live(self.button)
         self.start_stacks = list(self.stacks)
         self.bets = [0] * n
-        self.total = [0] * n       # 每人这手一共投入了多少，分边池用
-        self.acted_at = [None] * n  # 每人这条街上次行动时的最高注；None = 还没行动过
+        self.total = [0] * n       # what each player has put in this hand in total, used to split side pots
+        self.acted_at = [None] * n  # highest bet when each player last acted on this street; None = has not acted yet
         self.street = PREFLOP
         self.board = []
         self.events = []
@@ -146,16 +146,16 @@ class Game:
         self._runout = board + [deck.pop() for _ in range(5 - len(board))]
 
         live = sum(self.in_hand)
-        sb_seat = self.button if live == 2 else self._next_live(self.button)  # 单挑时庄家是小盲
+        sb_seat = self.button if live == 2 else self._next_live(self.button)  # heads-up the button is the small blind
         bb_seat = self._next_live(sb_seat)
         self.sb_seat, self.bb_seat = sb_seat, bb_seat
         self._post(sb_seat, self.sb, "sb")
         self._post(bb_seat, self.bb, "bb")
-        # 多人桌上大盲不够也按完整大盲算；单挑时只按实际投入算，免得让人去“跟”一个会被退回的注
+        # At a multiway table a short big blind still counts as a full one; heads-up only what was really put in counts, so nobody has to "call" a bet that would be returned
         self.current_bet = max(self.bets) if live == 2 else self.bb
         self.min_raise = self.bb
         self.to_act = self._find_actor(bb_seat)
-        if self.to_act is None:  # 盲注就把人打光了，直接发完
+        if self.to_act is None:  # the blinds alone put everyone all-in, deal it out
             self._next_street()
 
     def _next_live(self, seat: int) -> int:
@@ -163,7 +163,7 @@ class Game:
             s = (seat + i) % self.n
             if self.in_hand[s]:
                 return s
-        raise RuntimeError("没有人在牌局里")
+        raise RuntimeError("Nobody is in the hand")
 
     def _post(self, seat: int, amount: int, kind: str) -> None:
         paid = self._pay(seat, amount)
@@ -176,7 +176,7 @@ class Game:
         self.total[seat] += amount
         return amount
 
-    # ---- 轮到谁、能做什么 ----
+    # ---- Whose turn, and what they can do ----
 
     def _needs_action(self, seat: int) -> bool:
         if not self.in_hand[seat] or self.stacks[seat] == 0:
@@ -184,7 +184,7 @@ class Game:
         if self.bets[seat] < self.current_bet:
             return True
         if self.acted_at[seat] is None:
-            # 还没表态，但只有在还有别人能下注时才需要问
+            # Has not acted yet, but only needs asking while someone else can still bet
             return sum(1 for i in range(self.n) if self.in_hand[i] and self.stacks[i] > 0) >= 2
         return False
 
@@ -198,7 +198,7 @@ class Game:
     def legal(self) -> Legal:
         seat = self.to_act
         if seat is None:
-            raise IllegalAction("现在没有人需要行动")
+            raise IllegalAction("Nobody needs to act right now")
         owe = self.current_bet - self.bets[seat]
         stack = self.stacks[seat]
         others_can_act = any(self.in_hand[i] and self.stacks[i] > 0 for i in range(self.n) if i != seat)
@@ -233,12 +233,12 @@ class Game:
                           for e in self.events if e["type"] == "action"),
         )
 
-    # ---- 执行动作 ----
+    # ---- Applying an action ----
 
     def apply(self, action: Action) -> None:
-        """执行当前玩家的动作。不合法时抛 IllegalAction，牌局状态不变。"""
+        """Apply the current player's action. Raises IllegalAction if it is not legal, leaving the game state unchanged."""
         if self.hand_over or self.to_act is None:
-            raise IllegalAction("这手牌已经结束了")
+            raise IllegalAction("This hand is already over")
         seat = self.to_act
         lg = self.legal()
         kind = action.kind
@@ -246,33 +246,33 @@ class Game:
         paid = 0
         if kind == "fold":
             if not lg.fold:
-                raise IllegalAction("没有人下注，可以免费过牌，不用弃牌")
+                raise IllegalAction("Nobody has bet, you can check for free, no need to fold")
             self.in_hand[seat] = False
         elif kind == "check":
             if not lg.check:
-                raise IllegalAction(f"前面有人下注，过不了牌：要么跟注 {lg.call}，要么弃牌")
+                raise IllegalAction(f"Someone has bet, you can't check: either call {lg.call} or fold")
         elif kind == "call":
             if lg.call == 0:
-                raise IllegalAction("没有人下注，直接过牌就行")
+                raise IllegalAction("Nobody has bet, just check")
             paid = self._pay(seat, lg.call)
         elif kind == "raise":
             to = action.amount
             if lg.raise_max == 0:
-                raise IllegalAction("现在不能加注：筹码不够，或者其他人都已经全下")
+                raise IllegalAction("Can't raise now: not enough chips, or everyone else is already all-in")
             if not isinstance(to, int) or isinstance(to, bool):
-                raise IllegalAction("加注数额必须是整数")
+                raise IllegalAction("The raise amount must be a whole number")
             if to > lg.raise_max:
-                raise IllegalAction(f"筹码不够，最多加到 {lg.raise_max}（全下）")
+                raise IllegalAction(f"Not enough chips, you can raise to {lg.raise_max} at most (all-in)")
             if to < lg.raise_min:
-                raise IllegalAction(f"加注太小，至少要加到 {lg.raise_min}")
+                raise IllegalAction(f"Raise too small, you must raise to at least {lg.raise_min}")
             is_bet = self.current_bet == 0
             increase = to - self.current_bet
             paid = self._pay(seat, to - self.bets[seat])
-            if increase >= self.min_raise:  # 不足额的全下不改变最小加注额
+            if increase >= self.min_raise:  # a short all-in does not change the minimum raise
                 self.min_raise = increase
             self.current_bet = to
         else:
-            raise IllegalAction(f"不认识的动作：{kind}")
+            raise IllegalAction(f"Unknown action: {kind}")
 
         self.acted_at[seat] = self.current_bet
         self.events.append({
@@ -281,7 +281,7 @@ class Game:
             "allin": self.in_hand[seat] and self.stacks[seat] == 0,
         })
 
-        if sum(self.in_hand) == 1:  # 其他人都弃牌了
+        if sum(self.in_hand) == 1:  # everyone else folded
             self._finish()
             return
         nxt = self._find_actor(seat)
@@ -291,7 +291,7 @@ class Game:
             self._next_street()
 
     def _next_street(self) -> None:
-        """这条街下注结束：发下一条街。没人能再下注时一路发到河牌。"""
+        """Betting on this street is over: deal the next one. When nobody can bet any more, deal all the way to the river."""
         while True:
             if self.street == RIVER:
                 self._finish()
@@ -306,19 +306,19 @@ class Game:
             self.acted_at = [None] * self.n
             self.events.append({"type": "street", "street": self.street, "cards": list(new),
                                 "board": list(self.board), "pot": sum(self.total)})
-            nxt = self._find_actor(self.button)  # 翻牌后从庄家左手边开始
+            nxt = self._find_actor(self.button)  # after the flop, action starts left of the button
             if nxt is not None:
                 self.to_act = nxt
                 return
 
-    # ---- 结算 ----
+    # ---- Settling ----
 
     def _finish(self) -> None:
         n = self.n
         self.to_act = None
         self.hand_over = True
 
-        # 没人跟的部分退回（比如我下 100，对手只剩 40 全下）
+        # Return the uncalled part (e.g. I bet 100 and the opponent is all-in for their last 40)
         order = sorted(range(n), key=lambda i: self.total[i], reverse=True)
         extra = self.total[order[0]] - self.total[order[1]]
         if extra > 0:
@@ -337,7 +337,7 @@ class Game:
                                 "hands": {i: list(self.holes[i]) for i in alive},
                                 "values": {i: shown[i][1] for i in alive}})
 
-        # 按投入分层：每一层是一个池，只有投入够这一层的人才有资格赢
+        # Layer by contribution: each layer is a pot, and only players who put in enough for that layer can win it
         levels = sorted({self.total[i] for i in alive})
         pots = []
         prev = 0
@@ -353,7 +353,7 @@ class Game:
                 winners = [i for i in eligible if shown[i][1] == best]
             else:
                 winners = eligible
-            # 零头从庄家左手边开始，一人一个
+            # Odd chips go one each, starting left of the button
             winners.sort(key=lambda i: (i - self.button - 1) % n)
             share, odd = divmod(amount, len(winners))
             won = {}
@@ -371,12 +371,12 @@ class Game:
             deltas=tuple(self.stacks[i] - self.start_stacks[i] for i in range(n)),
         )
 
-    # ---- 记录 ----
+    # ---- Record ----
 
     def record(self) -> dict:
-        """打完的一手牌，转成可以直接存 JSON 的字典（牌写成 'As' 这样的字符串）。"""
+        """A finished hand as a dict that can be saved to JSON as is (cards written as strings like 'As')."""
         if not self.hand_over or self.result is None:
-            raise RuntimeError("这手牌还没打完")
+            raise RuntimeError("This hand is not finished yet")
 
         def clean(e: dict) -> dict:
             e = dict(e)
