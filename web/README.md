@@ -42,11 +42,18 @@ that every local file the page refers to is in `dist/`).
   wins and losses are counted against everything you bought in.
   Without it things work as before: a bot that is out of chips is no longer dealt in, and the game ends when you run out
   or win everyone else's chips.
-- **The game runs by itself**: bots pause before each move ("Pace" in the top bar: slow / normal / fast). When a hand
+- **The game runs by itself**: bots pause before each move ("Pace" in Settings: slow / normal / fast). When a hand
   ends, the next one is dealt after a short wait (2.4 s without a showdown, 4.2 s with one, times the pace; the button
-  shows a progress bar, click it or press Space to deal now). "Auto-deal" in the top bar turns this off.
-- **Sound** (can be turned off in the top bar): dealing, the flop, blinds, check, call, raise, fold, all-in, your turn,
-  showdown, collecting chips and rebuy each have their own sound effect.
+  shows a progress bar, click it or press Space to deal now). Rest the mouse on the "Next hand" button and the
+  countdown stands still so you can look at the table; move away and it carries on. Settings can turn the automatic
+  deal off.
+- **Settings** (the button in the top bar): sound effects, voice callouts, automatic next deal, pace, and Restart /
+  End for the current game. Everything applies at once and is remembered in the browser.
+- **Sound effects**: dealing, the flop, blinds, check, call, raise, fold, all-in, your turn, showdown, collecting
+  chips and rebuy each have their own synthesised sound.
+- **Voice callouts** (off by default): the browser's speech synthesis says each action out loud ("Fold", "Check",
+  "Call", "Bet", "Raise", "All in"), for you and for the bots. The voice is whatever English voice the browser
+  has, so it sounds different from one browser to the next; there are no audio files.
 - **Your turn**: fold / check / call / bet or raise. The amount is always "raise to" (your total bet on this street);
   choose it with the slider, the number box or "Min / Half pot / Pot / All-in". Buttons for illegal actions do not appear.
 - **Hint** (can be turned off): advice and the reason, estimated equity and "the least equity you need", pot odds, the
@@ -156,7 +163,7 @@ fraction of the pot), so both sides say the same words and compute the same numb
 - Python runs on the page's main thread: measured, a hint (4000 simulations, 6-player table) takes about 36 ms, and bots and the Blueprint AI take a few milliseconds per move. That is enough, so there is no Web Worker.
 - The game lives only in memory: refresh the page and it is gone; unlike the command line, hands are not saved as jsonl.
 - The Blueprint AI was trained at 100 bb; once chips carry over between hands the stack depth changes. It still plays, but those are not the situations it trained on. The same goes for the blueprint's strategy in the hint: the further the stack depth is from 100 bb the less reliable it is, and it only knows two raise sizes (pot and all-in) and sorts hand strength after the flop into just 10 buckets. It is a reference, not the standard answer.
-- The sound effects are synthesised, not recordings of real chips and cards; no voice announces "call / raise".
+- The sound effects are synthesised, not recordings of real chips and cards; the voice callouts use the browser's speech synthesis, not recorded dealers.
 - Rebuys are unlimited, and a bot that is out of chips always rebuys.
 - The interface is English only. A 6-player table fits on a phone, but the seats are small (name plates 90px wide), and when the screen is under about 650px tall you have to scroll a little to see all the buttons.
 - The animations have no automated tests (they were only watched in a browser, with the seats measured to stay inside the box and not overlap); a bet is a number label, not a picture of a stack of chips.

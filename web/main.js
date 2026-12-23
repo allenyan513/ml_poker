@@ -3,7 +3,7 @@
 // pace, and turns your clicks into actions. The page never counts chips or decides who won: every event
 // carries "the table after this event", so it just draws that.
 
-import { sound } from './sound.js';
+import { sound, voice } from './sound.js';
 
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -453,7 +453,10 @@ $('btn-next').addEventListener('click', goNext);
 let autoNext = localStorage.getItem('poker.auto') !== 'off';
 let nextTicket = 0; // plus one per schedule: an old wait wakes up, sees a mismatch and does not deal
 
-/** After a hand, wait a moment and deal the next one; the button shows a progress bar meanwhile, click it or press Space to deal now. */
+let held = false;   // the mouse rests on the "Next hand" button: the countdown stands still so you can look at the table
+
+/** After a hand, wait a moment and deal the next one; the button shows a progress bar meanwhile, click it or press Space to deal now.
+ *  Resting the mouse on the button holds the countdown (and the bar) until the mouse leaves. */
 async function scheduleNext() {
   const button = $('btn-next');
   button.classList.remove('auto');
@@ -466,10 +469,22 @@ async function scheduleNext() {
   button.style.setProperty('--wait', `${wait}ms`);
   void button.offsetWidth; // restart the progress bar animation from the beginning
   button.classList.add('auto');
-  await sleep(wait);
-  if (ticket !== nextTicket || S !== reply || !autoNext) return;
+  const TICK = 50;
+  let left = wait;
+  while (left > 0) {
+    await sleep(Math.min(TICK, left));
+    if (ticket !== nextTicket || S !== reply || !autoNext) return;
+    if (!held) left -= TICK;
+  }
   goNext();
 }
+
+function hold(on) {
+  held = on;
+  $('btn-next').classList.toggle('held', on);
+}
+$('btn-next').addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') hold(true); }); // a finger has no hover: a tap deals
+$('btn-next').addEventListener('pointerleave', () => hold(false));
 
 // ---- hints ----
 
@@ -590,11 +605,20 @@ function soundFor(e) {
   return e.type; // blind / showdown / rebuy; a refund has no sound
 }
 
+/** What the voice says for this event: only actions are called out. */
+function wordFor(e) {
+  if (e.type !== 'action') return '';
+  if (e.allin) return 'All in';
+  if (e.kind === 'raise') return / Bet /.test(` ${e.text} `) ? 'Bet' : 'Raise';
+  return { fold: 'Fold', check: 'Check', call: 'Call' }[e.kind] || '';
+}
+
 /** Draw one event on the table and add it to the hand log. */
 function applyEvent(e) {
   T = e.table;
   logEvent(e);
   sound.play(soundFor(e));
+  voice.say(wordFor(e));
   if (e.type === 'hand') {
     resetView();
     view.dealing = true;
@@ -660,7 +684,8 @@ async function show(reply) {
     setStatus(reply.game_over ? `${reply.result.text}. ${reply.game_over.text}` : `${reply.result.text}.`);
     logLine(reply.result.text, 'result');
     $('btn-next').hidden = reply.waiting !== 'next_hand';
-    $('btn-next').innerHTML = `${reply.busted ? `Rebuy ${reply.config.stack} and continue` : 'Next hand'}<kbd>Space</kbd>`;
+    $('btn-next').innerHTML = `${reply.busted ? `Rebuy ${reply.config.stack} and continue` : 'Next hand'}<kbd>Space</kbd><small class="held-note">paused</small>`;
+    hold($('btn-next').matches(':hover'));
     if (reply.busted) setStatus(`${reply.result.text}. You are out of chips; you can rebuy.`);
     scheduleNext();
     if (reply.game_over) {
@@ -748,8 +773,8 @@ function confirmButton(button, run) {
   });
 }
 
-confirmButton($('btn-restart'), () => { if (config) newGame(); });
-confirmButton($('btn-end'), endGame);
+confirmButton($('btn-restart'), () => { closeSettings(); if (config) newGame(); });
+confirmButton($('btn-end'), () => { closeSettings(); endGame(); });
 $('btn-again').addEventListener('click', newGame);
 $('summary-again').addEventListener('click', newGame);
 $('btn-setup').addEventListener('click', openSetup);
@@ -757,19 +782,36 @@ $('summary-setup').addEventListener('click', openSetup);
 $('btn-stats').addEventListener('click', () => openSummary('Results for this game', call('state').stats));
 $('summary-close').addEventListener('click', () => { $('summary').hidden = true; });
 
-// ---- sound, auto-deal, pace and keyboard shortcuts ----
+// ---- settings (sound, voice, auto-deal, pace, restart / end) and keyboard shortcuts ----
 
-function toggleButton(button, get, set) {
-  const paint = () => button.setAttribute('aria-pressed', String(get()));
-  button.addEventListener('click', () => { set(!get()); paint(); });
-  paint();
+function openSettings() {
+  $('settings').hidden = false;
+  $('settings-close').focus();
+}
+function closeSettings() { $('settings').hidden = true; }
+$('btn-settings').addEventListener('click', openSettings);
+$('settings-close').addEventListener('click', closeSettings);
+$('settings').addEventListener('click', (e) => { if (e.target === $('settings')) closeSettings(); }); // a click on the dimmed backdrop
+
+/** A checkbox in Settings: shows the current value and applies a change at once. */
+function setting(box, get, set) {
+  box.checked = get();
+  box.addEventListener('change', () => { set(box.checked); box.checked = get(); });
 }
 
-toggleButton($('btn-sound'), () => sound.on, (value) => {
+setting($('set-sound'), () => sound.on, (value) => {
   sound.on = value;
   sound.play('call'); // play one sound when turned on, so you know the volume
 });
-toggleButton($('btn-auto'), () => autoNext, (value) => {
+setting($('set-voice'), () => voice.on, (value) => {
+  voice.on = value;
+  voice.say('Call'); // say one word when turned on, so you hear what it sounds like
+});
+if (!voice.supported) {
+  $('set-voice').disabled = true;
+  $('voice-note').textContent = 'This browser has no speech synthesis, so there is no voice here.';
+}
+setting($('set-auto'), () => autoNext, (value) => {
   autoNext = value;
   localStorage.setItem('poker.auto', value ? 'on' : 'off');
   scheduleNext(); // if we are sitting at the end of a hand: turning it on starts the countdown, turning it off waits for your click
@@ -786,6 +828,7 @@ const PRESET_KEYS = { m: 'min', h: 'half', p: 'pot', a: 'allin' };
 
 document.addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  if (!$('settings').hidden) { if (e.key === 'Escape') closeSettings(); return; }
   if (!$('setup').hidden || !$('summary').hidden) return; // do not grab the keyboard while the form or the results are open
   if (e.target.closest('input[type="number"], select, textarea')) return;
   const key = e.key.toLowerCase();

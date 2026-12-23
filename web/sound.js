@@ -157,3 +157,46 @@ export const sound = {
     return (await off.startRendering()).getChannelData(0);
   },
 };
+
+// ---- voice callouts ----
+// The browser's own speech synthesis says the action out loud ("Call", "Raise" ...). No audio files here either.
+// It is off by default: the voice differs from browser to browser, so you turn it on in Settings.
+
+let speaking = localStorage.getItem('poker.voice') === 'on';
+let picked; // the English voice, chosen once the browser has loaded its list
+
+/** Prefer a local en-US voice, then any English one; undefined lets the browser use its default. */
+function englishVoice() {
+  if (picked) return picked;
+  const all = window.speechSynthesis.getVoices();
+  picked = all.find((v) => v.lang === 'en-US' && v.localService)
+    || all.find((v) => v.lang === 'en-US')
+    || all.find((v) => v.lang.startsWith('en'));
+  return picked;
+}
+
+export const voice = {
+  supported: typeof window !== 'undefined' && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window,
+  get on() { return speaking && voice.supported; },
+  set on(value) {
+    speaking = Boolean(value);
+    localStorage.setItem('poker.voice', speaking ? 'on' : 'off');
+    if (!speaking && voice.supported) window.speechSynthesis.cancel();
+  },
+  /** Say one short phrase. A new phrase cuts off the previous one, so the voice never falls behind the table. */
+  say(text) {
+    if (!text || !voice.on) return;
+    try {
+      const line = new SpeechSynthesisUtterance(text);
+      const v = englishVoice();
+      if (v) line.voice = v;
+      line.lang = 'en-US';
+      line.rate = 1.1;
+      line.volume = 0.9;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(line);
+    } catch (err) { // a failed callout should not get in the way of the game
+      console.warn('Voice callout failed', err);
+    }
+  },
+};
