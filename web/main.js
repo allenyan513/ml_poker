@@ -103,9 +103,10 @@ function fly(text, from, to, delay = 0) {
 
 function wideSpot(i, n) { // 横屏：均匀排在一个椭圆上，注朝桌子中心放
   const at = (k) => Math.PI / 2 + (k * 2 * Math.PI) / n;
-  const [c, sn] = [Math.cos(at(i)), Math.sin(at(i))];
-  // 最靠边的那个座位正好贴到方框的左右两边（6 个人时不然会空出一截）
-  const reach = Math.max(...Array.from({ length: n }, (_, k) => Math.abs(Math.cos(at(k))))) || 1;
+  const snap = (v) => (Math.abs(v) < 1e-9 ? 0 : v); // cos(90°) 算出来是 6e-17 而不是 0：不抹掉的话下面一除就跑到角上去了
+  const [c, sn] = [snap(Math.cos(at(i))), snap(Math.sin(at(i)))];
+  // 最靠边的那个座位正好贴到方框的左右两边（6 个人时不然会空出一截）；单挑时两个人都在正中，不用拉
+  const reach = Math.max(...Array.from({ length: n }, (_, k) => Math.abs(snap(Math.cos(at(k)))))) || 1;
   return [0.5 + (0.5 * c) / reach, 0.5 + 0.5 * sn, -c, -sn];
 }
 
