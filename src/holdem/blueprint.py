@@ -9,7 +9,7 @@
   蓝图越接近均衡，针对它的对手能赢的就越少。这个数是“至少能被赢这么多”：
   针对者练得不够久时会低估，但每个快照都给针对者同样多的轮数，所以可以互相比。
 
-文件都在 apps/poker/data/blueprints/<方案>/ 下（不进 git）：
+文件都在 data/blueprints/<方案>/ 下（不进 git）：
 strategy.json.gz 最新的打法，snapshots/ 历次快照，checkpoint.pkl 训练现场，curve.json 量出来的曲线。
 
     uv run blueprint                     # 看训练到哪了、学到的打法

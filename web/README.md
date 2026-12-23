@@ -10,7 +10,7 @@
 pnpm poker:web        # 在仓库根目录；然后打开 http://localhost:8020
 ```
 
-等价于 `uv --directory apps/poker run python -m web.server --port 8020`；Claude 的预览里是 launch 配置 `poker`。
+等价于 `uv run python -m web.server --port 8020`；Claude 的预览里是 launch 配置 `poker`。
 第一次打开要从 CDN 下载 Pyodide（约 10 MB，之后走浏览器缓存），所以需要联网。
 改完 Python 或页面文件，刷新页面就生效（服务器每次请求现打包，不缓存）。
 

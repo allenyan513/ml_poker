@@ -411,7 +411,7 @@ def play(game, opponent, label: str, rng: random.Random, input_fn, say) -> None:
 
 
 def _default_dir() -> Path:
-    root = Path(__file__).resolve().parents[3]  # apps/poker
+    root = Path(__file__).resolve().parents[3]  # 仓库根目录
     return (root if (root / "pyproject.toml").exists() else Path.cwd()) / "data" / "strategies"
 
 

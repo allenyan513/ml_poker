@@ -413,7 +413,7 @@ class Table:
 
 
 def _default_log_dir() -> str:
-    root = Path(__file__).resolve().parents[2]  # apps/poker
+    root = Path(__file__).resolve().parents[2]  # 仓库根目录
     if (root / "pyproject.toml").exists():
         return str(root / "data" / "hands")
     return str(Path.cwd() / "poker-hands")

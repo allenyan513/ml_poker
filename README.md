@@ -8,7 +8,7 @@
 ## 怎么玩
 
 ```bash
-pnpm poker                         # 在仓库根目录；等价于 uv --directory apps/poker run poker
+pnpm poker                         # 在仓库根目录；等价于 uv run poker
 pnpm poker --bots tl               # 跳过提问：一个紧凶 + 一个松凶
 pnpm poker --bots a                # 单挑蓝图 AI（第三阶段训练出来的，只能一对一）
 pnpm poker:deep play               # 单挑网络 AI（第四阶段，需要 PyTorch；等价于 poker --bots n）
@@ -297,7 +297,7 @@ pnpm poker:pushfold --train --algo mccfr       # 每人 10 个大盲，抽样 CF
 pnpm poker:pushfold --show --algo mccfr        # 两张 13×13 的表，再和公开答案对照
 pnpm poker:pushfold --measure maniac           # 最会针对“什么牌都全下”的打法
 pnpm poker:pushfold --train --algo mccfr --stack 20    # 换成 20 个大盲（--show 时也带上 --stack 20）
-uv run python -m holdem.preflop AKs QQ         # 查两类牌全下到底的胜率（在 apps/poker 下运行）
+uv run python -m holdem.preflop AKs QQ         # 查两类牌全下到底的胜率（在仓库根目录运行）
 ```
 
 第一个用真牌的德州问题。单挑，每人 10 个大盲：小盲（先手）只能全下或弃牌，小盲全下后大盲只能跟注或弃牌。
@@ -469,7 +469,7 @@ pnpm poker:blueprint --sizes p --cap 3    # 换下注方案（-k 换档数），
 要先有牌池（`pnpm poker:buckets --build`）。训练器就是第 1 步的 `toy/mccfr.py`，一行没改；
 训练出来的那张“决策点 → 每个动作的概率”的表叫**蓝图**。
 
-**文件**都在 `apps/poker/data/blueprints/<方案>/`（不进 git），默认方案是 `hp3-k10`：
+**文件**都在 `data/blueprints/<方案>/`（不进 git），默认方案是 `hp3-k10`：
 
 | 文件 | 是什么 | 大小（hp3-k10） |
 |---|---|---|

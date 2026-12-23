@@ -11,7 +11,7 @@
 
 - strength(hole, board)：牌力。河牌把对手的 990 种牌全部比一遍（精确）；翻牌、转牌抽样估算。
 - 分档线（data/strength_cuts.json，进了 git）：每条街牌力的 999 个千分位点。有了它，任何一手牌都能直接查到第几档。
-- 牌池 Pool（apps/poker/data/deal_pool.bin，不进 git）：预先发好的一大批牌，每手牌两个人三条街的牌力都算好了。
+- 牌池 Pool（data/deal_pool.bin，不进 git）：预先发好的一大批牌，每手牌两个人三条街的牌力都算好了。
   算一次牌力要 1～3 毫秒，比训练一轮还慢几倍，所以不能边训练边算：先花几分钟把牌池算好，训练时从里面抽。
 
 Abstracted 是接上了分档的缩小版德州，还是 toy/base.py 那个接口。
@@ -169,7 +169,7 @@ class Pool:
 
 
 def default_pool_path() -> Path:
-    root = Path(__file__).resolve().parents[2]  # apps/poker
+    root = Path(__file__).resolve().parents[2]  # 仓库根目录
     return (root if (root / "pyproject.toml").exists() else Path.cwd()) / "data" / "deal_pool.bin"
 
 
