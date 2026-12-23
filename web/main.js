@@ -42,7 +42,7 @@ let playing = 0;       // 每开一局加一：旧的一局里还在等的停顿
 const pause = (kind) => sleep(DELAY[kind] * speed);
 
 function resetView() {
-  view = { acting: null, said: {}, shown: {}, won: {}, fresh: [], settled: false };
+  view = { acting: null, said: {}, shown: {}, won: {}, fresh: [], banner: [], settled: false };
 }
 
 // ---- 画 ----
@@ -82,10 +82,14 @@ function renderSeats() {
     }
     let said = view.said[i] || '';
     if (seat.out) said = '出局';
-    else if (view.won[i]) said = `<span class="won">+${view.won[i]}</span>`;
     else if (view.shown[i]) said = view.shown[i].made;
     else if (folded) said = '弃牌';
     else if (allin && !said) said = '全下';
+    // 分钱时先显示从池里拿到多少；这手牌结清以后换成每个人的净输赢
+    let delta = '';
+    const net = view.settled ? S.result.deltas[i] : 0;
+    if (net) delta = `<span class="delta ${net > 0 ? 'up' : 'down'}">${net > 0 ? '+' : '−'}${Math.abs(net)}</span>`;
+    else if (view.won[i]) delta = `<span class="delta up">+${view.won[i]}</span>`;
     const style = seat.style ? `<span>${seat.style}</span>` : '';
     let bet = '';
     if (T.bets[i] > 0) {
@@ -98,7 +102,7 @@ function renderSeats() {
       <div class="plate">
         <div class="tags">${tags.join('')}</div>
         <div class="name">${seat.name}${style}</div>
-        <div class="stack">${T.stacks[i]}</div>
+        <div class="stack">${T.stacks[i]}${delta}</div>
       </div>
       <div class="said">${said}</div>
     </div>${bet}`;
@@ -114,6 +118,7 @@ function renderBoard() {
   }
   $('board').innerHTML = cards.join('');
   $('pot').innerHTML = `底池 <b>${T.pot}</b>`;
+  $('banner').innerHTML = view.banner.map((line) => `<div>${line}</div>`).join('');
 }
 
 function render() {
@@ -154,6 +159,7 @@ function showActions() {
     setRaise(start.to);
   }
   setStatus('轮到你了');
+  setTimeout(showHint, 0); // 先让按钮出来，再算提示（要模拟几千局）
 }
 
 function setRaise(value) {
@@ -169,6 +175,7 @@ function setRaise(value) {
 function hideActions() {
   $('actions').hidden = true;
   $('btn-next').hidden = true;
+  clearHint();
 }
 
 function act(action) {
@@ -197,11 +204,90 @@ $('btn-next').addEventListener('click', () => {
   show(call('next_hand'));
 });
 
+// ---- 提示 ----
+
+let hintOn = localStorage.getItem('poker.hint') !== 'off';
+const pct = (x) => `${Math.round(x * 100)}%`;
+
+function clearHint() {
+  $('btn-hint').textContent = hintOn ? '关掉' : '打开';
+  $('btn-hint').setAttribute('aria-pressed', String(hintOn));
+  $('hint').innerHTML = `<p class="muted">${hintOn ? '轮到你的时候，这里显示赔率、胜率和建议。' : '提示已关闭。'}</p>`;
+}
+
+function showHint() {
+  if (!hintOn || !S || S.waiting !== 'you' || $('actions').hidden) return;
+  const reply = call('hint');
+  if (!reply.ok) return;
+  const h = reply.hint;
+  const facts = [];
+  if (h.to_call) {
+    facts.push(['底池赔率', `${h.ratio.toFixed(1)} : 1 <small>底池 ${h.pot}，要跟 ${h.to_call}</small>`]);
+    facts.push(['至少需要', `${pct(h.need)} <small>胜率到这个数跟注才不亏</small>`]);
+  } else {
+    facts.push(['底池', `${h.pot} <small>没人下注，可以免费过牌</small>`]);
+  }
+  facts.push(['估算胜率', pct(h.equity)]);
+  if (h.to_call) facts.push(['跟注期望', `${h.ev_call >= 0 ? '+' : '−'}${Math.abs(h.ev_call).toFixed(1)} <small>筹码，和弃牌比</small>`]);
+  facts.push(['现在的牌', h.made]);
+  if (h.outs.length) {
+    const groups = h.outs.map((o) => `${o.name} ${o.count} 张`).join('、');
+    facts.push(['下一张', `${groups} <small>能改进，概率 ${pct(h.outs_chance)}</small>`]);
+  }
+  const short = h.to_call > 0 && h.equity < h.need;
+  const need = h.to_call ? `<div class="need" style="left:${h.need * 100}%" data-label="至少 ${pct(h.need)}"></div>` : '';
+  $('hint').innerHTML = `
+    <p class="advice"><b>${h.advice}</b><span>${h.reason}</span></p>
+    <div class="meter" title="估算胜率 ${pct(h.equity)}">
+      <div class="fill ${short ? 'short' : ''}" style="width:${h.equity * 100}%"></div>${need}
+    </div>
+    <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
+    <p class="hint-note">胜率是${h.assume}模拟出来的；对手下重注时，实际会比这个数低。</p>`;
+}
+
+$('btn-hint').addEventListener('click', () => {
+  hintOn = !hintOn;
+  localStorage.setItem('poker.hint', hintOn ? 'on' : 'off');
+  clearHint();
+  showHint();
+});
+
+// ---- 本手记录 ----
+
+const inlineCards = (codes) => codes.map((c) => {
+  const red = c[1] === 'h' || c[1] === 'd' ? 'red' : '';
+  return `<span class="c ${red}">${c[0] === 'T' ? '10' : c[0]}${SUITS[c[1]]}</span>`;
+}).join('');
+
+function logLine(html, cls = '') {
+  const li = document.createElement('li');
+  li.className = cls;
+  li.innerHTML = html;
+  $('log').append(li);
+  $('log').scrollTop = $('log').scrollHeight;
+}
+
+function logEvent(e) {
+  if (e.type === 'hand') {
+    $('log').innerHTML = '';
+    logLine(e.text, 'head');
+    logLine(`你的底牌 ${inlineCards(S.hole)}`, 'me');
+  } else if (e.type === 'street') {
+    logLine(`${e.name} ${inlineCards(e.board)} 底池 ${e.pot}`, 'head');
+  } else if (e.type === 'showdown') {
+    logLine('摊牌', 'head');
+    for (const h of e.hands) logLine(`${S.seats[h.seat].name} ${inlineCards(h.cards)} ${h.made}`, h.seat === HUMAN ? 'me' : '');
+  } else {
+    logLine(e.text, e.seat === HUMAN ? 'me' : '');
+  }
+}
+
 // ---- 播放 ----
 
-/** 把一个事件画到桌上。 */
+/** 把一个事件画到桌上，并记进本手记录。 */
 function applyEvent(e) {
   T = e.table;
+  logEvent(e);
   if (e.type === 'hand') {
     resetView();
   } else if (e.type === 'action') {
@@ -214,6 +300,8 @@ function applyEvent(e) {
     for (const h of e.hands) view.shown[h.seat] = h;
   } else if (e.type === 'win') {
     for (const w of e.winners) view.won[w.seat] = (view.won[w.seat] || 0) + w.amount;
+    const made = e.winners.map((w) => view.shown[w.seat]?.made).filter(Boolean)[0];
+    view.banner.push(made ? `${e.text}（${made}）` : e.text);
   }
 }
 
@@ -248,6 +336,7 @@ async function show(reply) {
     view.settled = true;
     render();
     setStatus(reply.game_over ? `${reply.result.text}。${reply.game_over.text}` : `${reply.result.text}。`);
+    logLine(reply.result.text, 'result');
     $('btn-next').hidden = reply.waiting !== 'next_hand';
   }
 }
@@ -263,4 +352,5 @@ function newGame() {
 window.poker = { call, newGame, get state() { return S; }, set speed(v) { speed = v; } };
 
 $('loading').hidden = true;
+clearHint();
 newGame();

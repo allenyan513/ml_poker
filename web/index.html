@@ -22,6 +22,7 @@
         <div class="middle">
           <div class="board" id="board"></div>
           <div class="pot" id="pot"></div>
+          <div class="banner" id="banner"></div>
         </div>
       </div>
       <div id="seats"></div>
@@ -42,6 +43,20 @@
       <button type="button" class="btn primary" id="btn-next" hidden>下一手</button>
     </div>
   </section>
+
+  <aside class="side">
+    <section class="panel" id="hint-panel">
+      <header>
+        <h2>提示</h2>
+        <button type="button" class="btn small" id="btn-hint" aria-pressed="true">关掉</button>
+      </header>
+      <div id="hint"></div>
+    </section>
+    <section class="panel" id="log-panel">
+      <header><h2>本手记录</h2></header>
+      <ol id="log"></ol>
+    </section>
+  </aside>
 </main>
 
 <div id="loading"><div><b>德州扑克</b><span id="loading-text">正在加载…</span></div></div>
