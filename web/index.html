@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>德州扑克 · 无限注</title>
+<link rel="stylesheet" href="style.css">
+<!-- 提前开始下载 Python 运行时（十来兆的 wasm），不等脚本执行到那儿 -->
+<link rel="preload" href="https://cdn.jsdelivr.net/pyodide/v314.0.7/full/pyodide.asm.wasm" as="fetch" crossorigin>
+<link rel="modulepreload" href="main.js">
+</head>
+<body>
+<header class="bar">
+  <h1>德州扑克 <small>无限注</small></h1>
+  <p class="meta" id="meta"></p>
+</header>
+
+<main>
+  <section class="play">
+    <div class="table" id="table">
+      <div class="felt">
+        <div class="middle">
+          <div class="board" id="board"></div>
+          <div class="pot" id="pot"></div>
+        </div>
+      </div>
+      <div id="seats"></div>
+    </div>
+
+    <div class="controls" id="controls">
+      <p class="status" id="status"></p>
+      <div class="actions" id="actions" hidden>
+        <button type="button" class="btn" id="btn-fold">弃牌</button>
+        <button type="button" class="btn" id="btn-call">过牌</button>
+        <div class="raise" id="raise">
+          <div class="presets" id="presets"></div>
+          <input type="range" id="raise-range" aria-label="加注到多少">
+          <input type="number" id="raise-num" inputmode="numeric" aria-label="加注到多少">
+          <button type="button" class="btn primary" id="btn-raise">加注</button>
+        </div>
+      </div>
+      <button type="button" class="btn primary" id="btn-next" hidden>下一手</button>
+    </div>
+  </section>
+</main>
+
+<div id="loading"><div><b>德州扑克</b><span id="loading-text">正在加载…</span></div></div>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v314.0.7/full/pyodide.js"></script>
+<script type="module" src="main.js"></script>
+</body>
+</html>
