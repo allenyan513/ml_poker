@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>德州扑克 · 无限注</title>
+<link rel="stylesheet" href="style.css">
+<!-- 提前开始下载 Python 运行时（十来兆的 wasm），不等脚本执行到那儿 -->
+<link rel="preload" href="https://cdn.jsdelivr.net/pyodide/v314.0.7/full/pyodide.asm.wasm" as="fetch" crossorigin>
+<link rel="modulepreload" href="main.js">
+</head>
+<body>
+<header class="bar">
+  <h1>德州扑克 <small>无限注</small></h1>
+  <p class="meta" id="meta"></p>
+  <nav class="tools">
+    <label class="speed">节奏
+      <select id="speed">
+        <option value="1.7">慢</option>
+        <option value="1" selected>正常</option>
+        <option value="0.35">快</option>
+      </select>
+    </label>
+    <button type="button" class="btn small" id="btn-restart">重来</button>
+    <button type="button" class="btn small" id="btn-end">结束</button>
+  </nav>
+</header>
+
+<main>
+  <section class="play">
+    <div class="table" id="table">
+      <div class="felt">
+        <div class="middle">
+          <div class="board" id="board"></div>
+          <div class="pot" id="pot"></div>
+          <div class="banner" id="banner"></div>
+        </div>
+      </div>
+      <div id="seats"></div>
+    </div>
+
+    <div class="controls" id="controls">
+      <p class="status" id="status" aria-live="polite"></p>
+      <!-- 上面一行选数额，下面一行是这次能做的动作：不能做的按钮直接不出现 -->
+      <div class="actions" id="actions" hidden>
+        <div class="raise" id="raise">
+          <div class="presets" id="presets"></div>
+          <input type="range" id="raise-range" aria-label="加注到多少">
+          <input type="number" id="raise-num" inputmode="numeric" aria-label="加注到多少">
+        </div>
+        <div class="buttons">
+          <button type="button" class="btn" id="btn-fold">弃牌<kbd>F</kbd></button>
+          <button type="button" class="btn" id="btn-call">过牌</button>
+          <button type="button" class="btn primary" id="btn-raise">加注</button>
+        </div>
+      </div>
+      <button type="button" class="btn primary" id="btn-next" hidden>下一手<kbd>空格</kbd></button>
+      <div class="over" id="over" hidden>
+        <button type="button" class="btn" id="btn-stats">看战绩</button>
+        <button type="button" class="btn" id="btn-setup">换对手</button>
+        <button type="button" class="btn primary" id="btn-again">再来一局</button>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <section class="panel" id="hint-panel">
+      <header>
+        <h2>提示</h2>
+        <button type="button" class="btn small" id="btn-hint" aria-pressed="true">关掉</button>
+      </header>
+      <div id="hint"></div>
+    </section>
+    <section class="panel" id="log-panel">
+      <header><h2>本手记录</h2></header>
+      <ol id="log"></ol>
+    </section>
+    <p class="keys">快捷键：<kbd>F</kbd> 弃牌 · <kbd>C</kbd> 过牌 / 跟注 · <kbd>R</kbd> 按现在的数额下注 / 加注 ·
+      <kbd>M</kbd> <kbd>H</kbd> <kbd>P</kbd> <kbd>A</kbd> 把数额调到最小 / 半池 / 满池 / 全下 · <kbd>空格</kbd> 下一手 · <kbd>T</kbd> 开关提示</p>
+  </aside>
+</main>
+
+<div class="overlay" id="setup" hidden>
+  <form class="sheet" id="setup-form">
+    <h2>新的一局</h2>
+    <fieldset>
+      <legend>对手</legend>
+      <div class="count">
+        <button type="button" class="btn small" id="bots-less" aria-label="少一个对手">−</button>
+        <output id="bots-count">1</output>
+        <button type="button" class="btn small" id="bots-more" aria-label="多一个对手">+</button>
+        <span class="muted" id="bots-note"></span>
+      </div>
+      <div id="bots"></div>
+    </fieldset>
+    <fieldset>
+      <legend>起始筹码</legend>
+      <div class="choices" id="stack-choices"></div>
+    </fieldset>
+    <fieldset>
+      <legend>盲注</legend>
+      <div class="choices" id="blind-choices"></div>
+    </fieldset>
+    <p class="status error" id="setup-error"></p>
+    <div class="row">
+      <button type="button" class="btn" id="setup-cancel">取消</button>
+      <button type="submit" class="btn primary">开始</button>
+    </div>
+  </form>
+</div>
+
+<div class="overlay" id="summary" hidden>
+  <div class="sheet">
+    <h2 id="summary-title"></h2>
+    <div id="summary-body"></div>
+    <div class="row">
+      <button type="button" class="btn" id="summary-close">看牌桌</button>
+      <button type="button" class="btn" id="summary-setup">换对手</button>
+      <button type="button" class="btn primary" id="summary-again">再来一局</button>
+    </div>
+  </div>
+</div>
+
+<div id="loading"><div><b>德州扑克</b><span id="loading-text">正在加载…</span></div></div>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v314.0.7/full/pyodide.js"></script>
+<script type="module" src="main.js"></script>
+</body>
+</html>
