@@ -15,6 +15,9 @@
    这个文件里根本不碰引擎存底牌和牌堆的地方（有测试看着）。
 3. 出错不抛异常：返回 {"ok": false, "error": "中文原因"}，牌局状态不变。
 
+牌桌上有一条规则是这里加的，引擎里没有：再买入（开局时选）。输光的人在两手牌之间重新拿一份起始筹码，
+买了几次记在 buyins 里，战绩按“一共买入多少”算输赢。
+
 和命令行（cli.py）一样只用标准库，所以同一份代码可以在浏览器里用 Pyodide 跑。
 """
 
@@ -41,7 +44,10 @@ OPPONENTS = (
     {"key": "a", "name": AI.name, "about": "自己和自己打牌练出来的，只会单挑", "heads_up_only": True},
 )
 NAMES = {o["key"]: o["name"] for o in OPPONENTS}
-DEFAULTS = {"bots": ["t"], "stack": 200, "sb": 1, "bb": 2}
+# 默认的对手：风格随机抽、不告诉你，打完（或点了结束）才公布。真人牌桌上也没人把风格写在脸上
+MYSTERY = {"key": "?", "name": "随机", "about": "风格随机抽一个，这一局结束才告诉你"}
+MYSTERY_POOL = ("c", "t", "l")  # 多人桌从这三种里抽；单挑时再加上蓝图 AI
+DEFAULTS = {"bots": ["?"], "stack": 200, "sb": 1, "bb": 2, "rebuy": True}
 MAX_BOTS = 5
 
 
@@ -93,15 +99,17 @@ def check_config(raw: dict) -> dict:
     bots = [b.lower() for b in bots]
     if not 1 <= len(bots) <= MAX_BOTS:
         raise WebError(f"对手需要 1~{MAX_BOTS} 个")
-    if any(b not in NAMES for b in bots):
-        raise WebError("对手只能是 c（爱跟注）t（紧凶）l（松凶）r（乱打）a（蓝图 AI）")
+    if any(b not in NAMES and b != MYSTERY["key"] for b in bots):
+        raise WebError("对手只能是 ?（随机）c（爱跟注）t（紧凶）l（松凶）r（乱打）a（蓝图 AI）")
     if "a" in bots and len(bots) > 1:
         raise WebError("蓝图 AI 只会单挑：选它的时候只能有这一个对手")
     stack, sb, bb = (_int(cfg[k], name) for k, name in (("stack", "起始筹码"), ("sb", "小盲"), ("bb", "大盲")))
     if not 0 < sb <= bb <= stack:
         raise WebError("需要 0 < 小盲 <= 大盲 <= 起始筹码")
+    if not isinstance(cfg["rebuy"], bool):
+        raise WebError("“能不能再买入”只能是 true 或 false")
     seed = cfg.get("seed")
-    return {"bots": bots, "stack": stack, "sb": sb, "bb": bb,
+    return {"bots": bots, "stack": stack, "sb": sb, "bb": bb, "rebuy": cfg["rebuy"],
             "seed": None if seed is None else _int(seed, "随机种子")}
 
 
@@ -119,7 +127,8 @@ class Session:
     @_reply
     def options(self) -> dict:
         """开局设置的选项和默认值，页面照着画表单。"""
-        return {"opponents": list(OPPONENTS), "defaults": dict(DEFAULTS), "max_bots": MAX_BOTS}
+        return {"opponents": list(OPPONENTS), "mystery": dict(MYSTERY), "defaults": dict(DEFAULTS),
+                "max_bots": MAX_BOTS}
 
     @_reply
     def new_game(self, config="{}") -> dict:
@@ -131,8 +140,15 @@ class Session:
             seed = self.seed + self.game_no - 1
         keys = cfg["bots"]
         names = ["你"] + (["机器人"] if len(keys) == 1 else [f"机器人{i + 1}" for i in range(len(keys))])
+        # “随机”的对手在这里抽好风格，但抽到什么不往页面发（见 _state 里的 seats）
+        style_rng = random.Random(seed)
+        pool = MYSTERY_POOL + (("a",) if len(keys) == 1 else ())
+        self.hidden = [False] + [k == MYSTERY["key"] for k in keys]
+        keys = [style_rng.choice(pool) if k == MYSTERY["key"] else k for k in keys]
         self.config = cfg
         self.keys = [None] + keys
+        self.buyins = [0] * (len(keys) + 1)  # 每个座位再买入了几次
+        self.ended = False
         self.game = Game(names, stack=cfg["stack"], sb=cfg["sb"], bb=cfg["bb"], seed=seed)
         bot_rng = random.Random(seed)
         self.bots = [None] + [RandomBot(bot_rng.random()) if k == "r" else _make_bot(k, bot_rng.random())
@@ -143,17 +159,32 @@ class Session:
 
     @_reply
     def next_hand(self) -> dict:
-        game = self._playing()
+        """发下一手。允许再买入时，输光的人（包括你）先重新拿一份起始筹码。"""
+        game = self._live()
         if not game.hand_over:
             raise WebError("这一手还没打完")
         if self._game_over():
             raise WebError("这一局已经结束了，开新的一局吧")
-        return self._deal()
+        rebought = []
+        if self.config["rebuy"]:
+            for seat in range(game.n):
+                if game.stacks[seat] == 0:
+                    game.stacks[seat] = self.config["stack"]  # 两手牌之间加筹码，引擎这时不在打牌
+                    self.buyins[seat] += 1
+                    rebought.append(seat)
+        return self._deal(rebought)
+
+    @_reply
+    def end(self) -> dict:
+        """结束这一局：之后不能再行动，随机抽的对手到这时才公布风格。"""
+        self._playing()
+        self.ended = True
+        return self._state([])
 
     @_reply
     def step(self) -> dict:
         """轮到机器人时让它走一步；轮到你或这手牌已经打完时什么都不做。"""
-        game = self._playing()
+        game = self._live()
         seat = game.to_act
         if game.hand_over or seat is None or seat == HUMAN:
             return self._state([])
@@ -163,7 +194,7 @@ class Session:
     @_reply
     def act(self, action) -> dict:
         """你的动作：{"kind": "fold" | "check" | "call" | "raise", "amount": 加注到多少}。"""
-        game = self._playing()
+        game = self._live()
         data = _parse(action, "动作")
         if game.hand_over:
             raise WebError("这手牌已经结束了")
@@ -177,7 +208,7 @@ class Session:
     @_reply
     def hint(self, iters: int = 4000) -> dict:
         """轮到你时的赔率和建议。只用你这个座位的 View 算。"""
-        game = self._playing()
+        game = self._live()
         if game.hand_over or game.to_act != HUMAN:
             raise WebError("轮到你的时候才有提示")
         tip = make_hint(game.view(HUMAN), self.hint_rng, iters)
@@ -200,9 +231,17 @@ class Session:
             raise WebError("还没有开局")
         return self.game
 
+    def _live(self) -> Game:
+        game = self._playing()
+        if self.ended:
+            raise WebError("这一局已经结束了，开新的一局吧")
+        return game
+
     def _game_over(self) -> dict | None:
         game = self.game
-        if not game.hand_over:
+        if self.ended:
+            return {"reason": "ended", "text": "这一局到此为止。"}
+        if not game.hand_over or self.config["rebuy"]:  # 能再买入就没有“输光出局”，打到你点结束为止
             return None
         if game.stacks[HUMAN] == 0:
             return {"reason": "busted", "text": "你的筹码输光了。"}
@@ -210,7 +249,7 @@ class Session:
             return {"reason": "won", "text": "机器人的筹码全被你赢走了！"}
         return None
 
-    def _deal(self) -> dict:
+    def _deal(self, rebought=()) -> dict:
         game = self.game
         game.start_hand()
         self._seen = 0
@@ -220,7 +259,10 @@ class Session:
                        "in_hand": [s > 0 for s in game.start_stacks]}
         first = {"type": "hand", "hand_no": game.hand_no, "button": game.button,
                  "text": f"第 {game.hand_no} 手 · 庄家：{game.names[game.button]}", "table": self._snapshot()}
-        return self._state([first] + self._drain())
+        amount = self.config["stack"]
+        again = [{"type": "rebuy", "seat": seat, "amount": amount, "text": f"{game.names[seat]} 再买入 {amount}",
+                  "table": self._snapshot()} for seat in rebought]
+        return self._state([first] + again + self._drain())
 
     def _snapshot(self) -> dict:
         t = self._table
@@ -353,9 +395,11 @@ class Session:
         game = self.game
         # 打到一半就结束的那手不算：按这手开始前的筹码记
         now = game.stacks[HUMAN] if game.hand_over else game.start_stacks[HUMAN]
-        net = now - cfg["stack"]
+        paid = cfg["stack"] * (1 + self.buyins[HUMAN])  # 一共买入了多少：输赢要和它比
+        net = now - paid
         return {"hands": st["hands"], "won": st["won"], "biggest": st["biggest"],
-                "start": cfg["stack"], "now": now, "net": net, "net_bb": net / cfg["bb"],
+                "start": cfg["stack"], "buyins": 1 + self.buyins[HUMAN], "paid": paid,
+                "now": now, "net": net, "net_bb": net / cfg["bb"],
                 # 手数太少时“每百手”这个数没有意义，和命令行一样 20 手以后才给
                 "bb100": net / cfg["bb"] / st["hands"] * 100 if st["hands"] >= 20 else None}
 
@@ -369,6 +413,10 @@ class Session:
             waiting = "next_hand"
         else:
             waiting = "you" if game.to_act == HUMAN else "bot"
+
+        def shown(i):  # 随机抽的风格，这一局结束以后才能说
+            return bool(over) or not self.hidden[i]
+
         return {
             "game_no": self.game_no,
             "hand_no": view.hand_no,
@@ -376,8 +424,10 @@ class Session:
             "sb": view.sb, "bb": view.bb,
             "button": view.button, "sb_seat": game.sb_seat, "bb_seat": game.bb_seat,
             "street": view.street, "street_name": STREET_NAMES[view.street],
-            "seats": [{"seat": i, "name": name, "key": self.keys[i] or "human",
-                       "style": NAMES[self.keys[i]] if self.keys[i] else None,
+            "seats": [{"seat": i, "name": name,
+                       "key": "human" if i == HUMAN else self.keys[i] if shown(i) else MYSTERY["key"],
+                       "style": NAMES[self.keys[i]] if i != HUMAN and shown(i) else None,
+                       "mystery": self.hidden[i],
                        "out": game.start_stacks[i] == 0}  # 这手牌开始前就没筹码了：不发牌
                       for i, name in enumerate(view.names)],
             "hole": [code(c) for c in view.hole],
@@ -388,6 +438,9 @@ class Session:
             "hand_over": game.hand_over,
             "result": self._result(),
             "game_over": over,
+            # 你输光了但还能再买入：页面这时不自动发下一手，等你点“再买入”
+            "busted": not over and game.hand_over and game.stacks[HUMAN] == 0,
+            "buyins": list(self.buyins),
             "stats": self._stats(),
             "events": events,
         }

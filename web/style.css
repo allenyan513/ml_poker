@@ -408,3 +408,32 @@ select {
   .buttons .btn { flex: 1 1 0; min-width: 0; padding: 0.6rem 0.3rem; }
   .btn kbd { display: none; }
 }
+
+/* ---------- 声音 / 自动发牌的开关，自动发下一手的进度 ---------- */
+.toggle::before { content: "○ "; color: var(--muted); }
+.toggle[aria-pressed="true"]::before { content: "● "; color: var(--accent); }
+.toggle[aria-pressed="false"] { color: var(--muted); }
+#btn-next { position: relative; overflow: hidden; }
+#btn-next.auto::after { /* 从左到右走完就自动发牌 */
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  width: 100%;
+  background: currentColor;
+  opacity: 0.75;
+  transform-origin: left;
+  animation: next-wait var(--wait, 2400ms) linear both;
+}
+@keyframes next-wait { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+/* ---------- 开局设置：自己挑风格、规则 ---------- */
+#bots-detail summary { font-size: 0.8125rem; color: var(--ink-2); cursor: pointer; padding: 0.15rem 0; }
+#bots-detail[open] summary { margin-bottom: 0.25rem; }
+.check { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.875rem; cursor: pointer; }
+.check input { margin-top: 0.25rem; accent-color: var(--accent); }
+.check small { display: block; margin-top: 0.15rem; color: var(--muted); font-size: 0.75rem; line-height: 1.5; }
+@media (max-width: 720px) {
+  .tools { flex-wrap: wrap; justify-content: flex-end; }
+}

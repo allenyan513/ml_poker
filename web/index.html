@@ -21,6 +21,8 @@
         <option value="0.35">快</option>
       </select>
     </label>
+    <button type="button" class="btn small toggle" id="btn-sound" aria-pressed="true" title="行动、发牌、收筹码的音效">声音</button>
+    <button type="button" class="btn small toggle" id="btn-auto" aria-pressed="true" title="一手打完，等一小会儿自动发下一手">自动发牌</button>
     <button type="button" class="btn small" id="btn-restart">重来</button>
     <button type="button" class="btn small" id="btn-end">结束</button>
   </nav>
@@ -76,7 +78,7 @@
       <ol id="log"></ol>
     </section>
     <p class="keys">快捷键：<kbd>F</kbd> 弃牌 · <kbd>C</kbd> 过牌 / 跟注 · <kbd>R</kbd> 按现在的数额下注 / 加注 ·
-      <kbd>M</kbd> <kbd>H</kbd> <kbd>P</kbd> <kbd>A</kbd> 把数额调到最小 / 半池 / 满池 / 全下 · <kbd>空格</kbd> 下一手 · <kbd>T</kbd> 开关提示</p>
+      <kbd>M</kbd> <kbd>H</kbd> <kbd>P</kbd> <kbd>A</kbd> 把数额调到最小 / 半池 / 满池 / 全下 · <kbd>空格</kbd> 马上发下一手 · <kbd>T</kbd> 开关提示</p>
   </aside>
 </main>
 
@@ -91,7 +93,10 @@
         <button type="button" class="btn small" id="bots-more" aria-label="多一个对手">+</button>
         <span class="muted" id="bots-note"></span>
       </div>
-      <div id="bots"></div>
+      <details id="bots-detail">
+        <summary>自己挑每个对手的风格</summary>
+        <div id="bots"></div>
+      </details>
     </fieldset>
     <fieldset>
       <legend>起始筹码</legend>
@@ -100,6 +105,11 @@
     <fieldset>
       <legend>盲注</legend>
       <div class="choices" id="blind-choices"></div>
+    </fieldset>
+    <fieldset>
+      <legend>规则</legend>
+      <label class="check"><input type="checkbox" id="rebuy"><span>输光了可以再买入一手
+        <small>你和机器人都算，买入记进战绩。不勾的话，你输光或者把所有人赢光，这一局就结束。</small></span></label>
     </fieldset>
     <p class="status error" id="setup-error"></p>
     <div class="row">

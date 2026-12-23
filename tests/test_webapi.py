@@ -12,7 +12,7 @@ from holdem.cards import code, pretty
 from holdem.game import View
 from holdem.webapi import Session
 
-SETUPS = [["t"], ["a"], ["r"], ["c", "l"], ["c", "t", "l", "r", "t"]]
+SETUPS = [["t"], ["a"], ["r"], ["?"], ["c", "l"], ["?", "?", "t"], ["c", "t", "l", "r", "t"]]
 
 
 def pick(legal, rng):
@@ -52,9 +52,12 @@ def replies(session, config, rng, hands=30):
 def test_chips_are_conserved_and_tables_match_the_engine(bots):
     for seed in range(4):
         s = Session(seed=seed)
-        total = 200 * (len(bots) + 1)
-        for r in replies(s, {"bots": bots}, random.Random(seed)):
-            # 每个事件带的牌桌都要守恒：筹码只会在各人手里和底池之间挪动
+        # 筹码小一点、单数种子允许再买入：两种规则都要守恒，也都真的会有人输光
+        config = {"bots": bots, "stack": 60, "rebuy": seed % 2 == 1}
+        for r in replies(s, config, random.Random(seed)):
+            # 每个事件带的牌桌都要守恒：筹码只会在各人手里和底池之间挪动，再买入一次多一份起始筹码
+            total = 60 * (len(bots) + 1 + sum(r["buyins"]))
+            assert config["rebuy"] or not any(r["buyins"])
             for e in r["events"]:
                 t = e["table"]
                 assert sum(t["stacks"]) + t["pot"] == total, e
@@ -73,6 +76,7 @@ def test_chips_are_conserved_and_tables_match_the_engine(bots):
             if r["events"]:
                 assert r["events"][-1]["table"] == t
         assert s.game.hand_over and sum(s.game.stacks) == total
+        assert r["stats"]["net"] == s.game.stacks[0] - 60 * (1 + r["buyins"][0])
 
 
 def strings(node):
@@ -153,7 +157,7 @@ def test_hint_is_computed_from_the_humans_view_only(monkeypatch):
 def test_bad_requests_are_refused_and_change_nothing():
     s = Session(seed=1)
     assert json.loads(s.step()) == {"ok": False, "error": "还没有开局"}
-    for bad in ['{"bots": ["a", "t"]}', '{"bots": []}', '{"bots": "tttttt"}', '{"bots": ["x"]}',
+    for bad in ['{"bots": ["a", "t"]}', '{"bots": []}', '{"bots": "tttttt"}', '{"bots": ["x"]}', '{"rebuy": 1}',
                 '{"sb": 5, "bb": 2}', '{"stack": 1}', '{"stack": "200"}', "not json", "[1]"]:
         r = json.loads(s.new_game(bad))
         assert not r["ok"] and r["error"], bad
@@ -184,7 +188,7 @@ def test_bad_requests_are_refused_and_change_nothing():
 def test_game_ends_when_someone_is_out_of_chips():
     s = Session(seed=2)
     last = None
-    r = json.loads(s.new_game('{"bots": ["l", "c"], "stack": 20}'))
+    r = json.loads(s.new_game('{"bots": ["l", "c"], "stack": 20, "rebuy": false}'))
     for _ in range(5000):
         if r["waiting"] == "bot":
             r = json.loads(s.step())
@@ -206,8 +210,9 @@ def test_game_ends_when_someone_is_out_of_chips():
     assert r["waiting"] == "game_over"
     assert r["game_over"]["reason"] == ("busted" if r["table"]["stacks"][0] == 0 else "won")
     assert r["stats"]["hands"] == r["hand_no"] and r["stats"]["net"] == r["table"]["stacks"][0] - 20
+    assert not r["busted"] and r["buyins"] == [0, 0, 0] and r["stats"]["buyins"] == 1
     assert not json.loads(s.next_hand())["ok"]
-    again = json.loads(s.new_game('{"bots": ["l", "c"], "stack": 20}'))  # 重来：筹码重置
+    again = json.loads(s.new_game('{"bots": ["l", "c"], "stack": 20, "rebuy": false}'))  # 重来：筹码重置
     assert again["ok"] and again["game_no"] == 2 and again["hand_no"] == 1
     assert sum(again["table"]["stacks"]) + again["table"]["pot"] == 60
 
@@ -222,7 +227,93 @@ def test_same_seed_plays_the_same_game():
 def test_options_list_matches_what_new_game_accepts():
     opts = json.loads(Session().options())
     assert [o["key"] for o in opts["opponents"]] == ["c", "t", "l", "r", "a"]
+    assert opts["mystery"]["key"] == "?" and opts["defaults"]["bots"] == ["?"] and opts["defaults"]["rebuy"] is True
+    assert json.loads(Session(seed=1).new_game("{}"))["ok"]  # 什么都不填：一个风格保密的对手
     for o in opts["opponents"]:
         assert json.loads(Session(seed=1).new_game(json.dumps({"bots": [o["key"]]})))["ok"]
         two = json.loads(Session(seed=1).new_game(json.dumps({"bots": [o["key"]] * 2})))
         assert two["ok"] == (not o.get("heads_up_only"))
+
+
+def shove(r):
+    """把把全下（不能加注就跟）：让人很快输光。"""
+    lg = r["legal"]
+    if lg["raise_max"]:
+        return {"kind": "raise", "amount": lg["raise_max"]}
+    return {"kind": "check"} if lg["check"] else {"kind": "call"}
+
+
+def test_rebuy_gives_a_fresh_stack_between_hands():
+    """允许再买入时没有人出局：输光的人下一手开始前拿到一份新筹码，买了几次记在账上。"""
+    s = Session(seed=4)
+    r = json.loads(s.new_game('{"bots": ["l", "c"], "stack": 20, "rebuy": true}'))
+    seen = [0, 0, 0]
+    human_waited = False
+    for _ in range(5000):
+        assert r["ok"] and r["waiting"] != "game_over" and not any(seat["out"] for seat in r["seats"])
+        if r["waiting"] == "bot":
+            r = json.loads(s.step())
+        elif r["waiting"] == "you":
+            r = json.loads(s.act(json.dumps(shove(r))))
+        else:
+            if r["hand_no"] >= 40:
+                break
+            broke = [i for i, chips in enumerate(r["table"]["stacks"]) if chips == 0]
+            assert r["busted"] == (0 in broke)  # 你输光了：页面要停下来等你点“再买入”
+            human_waited |= r["busted"]
+            r = json.loads(s.next_hand())
+            events = r["events"]
+            assert events[0]["type"] == "hand" and events[0]["table"]["stacks"] == s.game.start_stacks
+            again = [e for e in events if e["type"] == "rebuy"]
+            assert [e["seat"] for e in again] == broke and all(e["amount"] == 20 for e in again)
+            assert events[1:1 + len(again)] == again  # 紧跟在“第几手”后面，下盲注之前
+            for seat in broke:
+                seen[seat] += 1
+                assert s.game.start_stacks[seat] == 20
+            assert r["buyins"] == seen
+    assert seen[0] >= 1 and max(seen[1:]) >= 1 and human_waited, seen  # 你和机器人都真的买过
+    st = r["stats"]
+    assert st["buyins"] == 1 + seen[0] and st["paid"] == 20 * st["buyins"]
+    assert st["net"] == r["table"]["stacks"][0] - st["paid"]
+    assert sum(r["table"]["stacks"]) == 20 * (3 + sum(seen))
+
+
+def test_mystery_opponents_stay_secret_until_the_game_is_over():
+    """随机抽的对手：打的时候回复里找不到它的风格，结束以后才公布。"""
+    styles = {o["name"] for o in webapi.OPPONENTS}
+    picked = set()
+    for seed in range(12):
+        for bots in (["?"], ["?", "t", "?"]):
+            s = Session(seed=seed)
+            for r in replies(s, {"bots": bots, "rebuy": True}, random.Random(seed), hands=4):
+                assert r["config"]["bots"] == bots
+                for seat, key in zip(r["seats"][1:], bots):
+                    assert seat["mystery"] == (key == "?")
+                    assert (seat["key"], seat["style"]) == (("?", None) if key == "?" else ("t", "紧凶"))
+                hidden = styles - ({"紧凶"} if "t" in bots else set())
+                assert not any(name in text for text in strings(r) for name in hidden), r
+            done = json.loads(s.end())
+            assert done["ok"] and done["waiting"] == "game_over" and done["game_over"]["reason"] == "ended"
+            for seat, key, real in zip(done["seats"][1:], bots, s.keys[1:]):
+                assert seat["key"] == real and seat["style"] == webapi.NAMES[real] and seat["mystery"] == (key == "?")
+                if key == "?":
+                    assert real in ("c", "t", "l", "a") and (real != "a" or len(bots) == 1)
+                    picked.add((len(bots), real))
+            # 结束以后什么都不能再做，战绩还能看
+            for refused in (s.step(), s.act('{"kind": "fold"}'), s.next_hand(), s.hint()):
+                assert not json.loads(refused)["ok"]
+            assert json.loads(s.state())["stats"] == done["stats"]
+    assert {real for n, real in picked if n == 1} == {"c", "t", "l", "a"}  # 单挑时蓝图 AI 也在抽的范围里
+    assert {real for n, real in picked if n == 3} == {"c", "t", "l"}
+
+
+def test_game_over_without_rebuy_reveals_mystery_opponents():
+    s = Session(seed=6)
+    r = json.loads(s.new_game('{"bots": ["?"], "stack": 20, "rebuy": false}'))
+    for _ in range(5000):
+        if r["waiting"] == "game_over":
+            break
+        assert r["seats"][1]["style"] is None
+        r = json.loads(s.step() if r["waiting"] == "bot" else
+                       s.act(json.dumps(shove(r))) if r["waiting"] == "you" else s.next_hand())
+    assert r["game_over"]["reason"] in ("busted", "won") and r["seats"][1]["style"] == webapi.NAMES[s.keys[1]]
