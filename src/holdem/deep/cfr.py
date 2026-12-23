@@ -23,6 +23,7 @@
     uv run --group ml deep kuhn --train         # 训练并存下策略
     uv run --group ml deep leduc --train 300    # 指定轮数
     uv run --group ml deep leduc                # 看学到了什么，和表格版对照
+    uv run --group ml deep pushfold --train     # 第 3 步：全下或弃牌，网络直接看两张真牌（见 pushfold.py）
 """
 
 from __future__ import annotations
@@ -187,6 +188,9 @@ class DeepCFR:
         self.iterations = t
 
     def _blank(self):
+        """一个全新的网络。编码器可以自带网络（比如把牌变成向量的那种）；没有就用普通的两层网络。"""
+        if hasattr(self.encoder, "network"):
+            return self.encoder.network(len(self.slot), self.width)
         return network(self.encoder.width, len(self.slot), self.width)
 
     def run(self, iterations: int) -> None:
@@ -202,7 +206,7 @@ class DeepCFR:
                 probs = [1 / len(acts)] * len(acts)
             else:
                 with torch.no_grad():
-                    out = net(torch.from_numpy(self.encoder.encode(key))).tolist()
+                    out = net(torch.from_numpy(self.encoder.encode(key))[None])[0].tolist()
                 probs = match([out[self.slot[a]] for a in acts])
             self._now[key] = probs
         return probs
@@ -232,23 +236,28 @@ class DeepCFR:
         self.regrets[me].add(self.encoder.encode(key), slots, [g - node for g in gain], t)
         return node
 
-    def average(self, steps: int | None = None) -> Strategy:
-        """所有轮次的平均打法：训练打法网络去拟合打法样本池，再把每个决策点问一遍，写成策略表。
+    def average_net(self, steps: int | None = None):
+        """所有轮次的平均打法，以网络的形式：训练打法网络去拟合打法样本池。
 
         只在最后训练一次，所以练得久一点（默认是遗憾网络的 10 倍步数）。
         """
         self.policy = fit(self._blank(), self.played, steps or 10 * self.steps, self.batch, self.lr,
                           self.generator, strategy=True)
-        return self.table(self.policy)
+        return self.policy
 
-    def table(self, policy) -> Strategy:
+    def average(self, steps: int | None = None) -> Strategy:
+        """平均打法写成策略表：把每个决策点问一遍。只适合决策点数得过来的小游戏。"""
         sets = infosets(self.game)
-        keys = list(sets)
+        return self.ask(self.average_net(steps), {key: acts for key, (_, acts) in sets.items()})
+
+    def ask(self, policy, spots: dict[str, tuple[str, ...]]) -> Strategy:
+        """拿一批决策点（名字 -> 能做的动作）去问打法网络。"""
+        keys = list(spots)
         with torch.no_grad():
             out = policy(torch.from_numpy(np.stack([self.encoder.encode(k) for k in keys])))
         strategy = {}
         for key, row in zip(keys, out):
-            acts = sets[key][1]
+            acts = spots[key]
             probs = torch.softmax(row[[self.slot[a] for a in acts]], dim=0).tolist()
             strategy[key] = dict(zip(acts, probs))
         return strategy
@@ -354,8 +363,13 @@ def main(argv=None, out=None) -> None:
 
     from ..toy import play
 
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["pushfold"]:  # 第 3 步：网络直接看两张真牌，有自己的一套参数
+        from . import pushfold
+        return pushfold.main(argv[1:], out)
     out = out or sys.stdout
-    parser = argparse.ArgumentParser(prog="deep", description="Deep CFR 的最小版：在小游戏上用神经网络代替遗憾表")
+    parser = argparse.ArgumentParser(prog="deep", description="Deep CFR 的最小版：在小游戏上用神经网络代替遗憾表。"
+                                     "另有 deep pushfold：全下或弃牌，网络直接看两张真牌（deep pushfold --help）")
     parser.add_argument("game", nargs="?", default="kuhn", choices=("kuhn", "leduc"))
     parser.add_argument("--train", nargs="?", const=0, type=int, metavar="轮数", help="训练并存下策略")
     parser.add_argument("--traversals", type=int, metavar="次数", help="每一轮每个玩家抽样走几次")
