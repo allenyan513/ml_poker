@@ -101,6 +101,7 @@ class Table:
             return list(self.args.bots)
         self.say("机器人性格： c 爱跟注（很少弃牌，很少加注）  t 紧凶（挑牌打，有牌就加）  l 松凶（爱加注，会诈唬）")
         self.say("            a 蓝图 AI（自己和自己打牌练出来的，只能单挑：选 1 个机器人）")
+        self.say("            n 网络 AI（同样的练法，策略表换成神经网络；只能单挑，需要 PyTorch）")
         while True:
             raw = self.ask("几个机器人？1~5，回车 = 1 > ")
             if raw == "q":
@@ -120,7 +121,7 @@ class Table:
                 return ["t"] * count
             if len(raw) == count and _bots_ok(raw):
                 return list(raw)
-            self.say(f"需要正好 {count} 个字母，只能用 c / t / l；a（蓝图 AI）只能单独一个")
+            self.say(f"需要正好 {count} 个字母，只能用 c / t / l；a（蓝图 AI）只能单独一个，n（网络 AI）也是")
 
     # ---- 一局 ----
 
@@ -128,7 +129,7 @@ class Table:
         self.game_no += 1
         seed = None if self.seed is None else self.seed + self.game_no - 1
         names = ["你"] + (["机器人"] if len(styles) == 1 else [f"机器人{i + 1}" for i in range(len(styles))])
-        self.styles = [None] + [AI if k == "a" else STYLES[k] for k in styles]
+        self.styles = [None] + [SOLO.get(k) or STYLES[k] for k in styles]
         self.game = game = Game(names, stack=self.args.stack, sb=self.args.sb, bb=self.args.bb, seed=seed)
         bot_rng = random.Random(seed)
         self.bots = [None] + [_make_bot(k, bot_rng.random()) for k in styles]
@@ -419,32 +420,40 @@ def _default_log_dir() -> str:
 
 
 AI = SimpleNamespace(key="a", name="蓝图 AI")  # 第三阶段训练出来的对手，在牌桌上和三种性格并列
+NET = SimpleNamespace(key="n", name="网络 AI")  # 第四阶段：策略表换成了神经网络
+SOLO = {"a": AI, "n": NET}                     # 这两个只会单挑
 
 
 def _make_bot(key: str, seed: float):
     if key == "a":
         from .agent import BlueprintBot  # 用到才读蓝图文件
         return BlueprintBot.load(seed=seed)
+    if key == "n":
+        try:
+            from .deep.agent import NetBot  # 用到才装载 PyTorch
+        except ImportError:
+            raise SystemExit("网络 AI 需要 PyTorch：用 pnpm poker:deep play（或 uv run --group ml poker --bots n）") from None
+        return NetBot.load(seed=seed)
     return Bot(key, seed=seed)
 
 
 def _bots_ok(text: str) -> bool:
-    """c / t / l 可以随便组合；a（蓝图 AI）只会单挑，所以只能单独出现。"""
-    return text == "a" or (1 <= len(text) <= 5 and all(ch in STYLES for ch in text))
+    """c / t / l 可以随便组合；a（蓝图 AI）和 n（网络 AI）只会单挑，所以只能单独出现。"""
+    return text in SOLO or (1 <= len(text) <= 5 and all(ch in STYLES for ch in text))
 
 
 def _bots_arg(text: str) -> str:
     text = text.lower()
     if not _bots_ok(text):
         raise argparse.ArgumentTypeError("1~5 个字母，只能用 c（爱跟注）t（紧凶）l（松凶），比如 tl；"
-                                         "或者单独一个 a（蓝图 AI，只能单挑）")
+                                         "或者单独一个 a（蓝图 AI）或 n（网络 AI），它们只能单挑")
     return text
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="poker", description="命令行德州扑克：你对 1~5 个规则机器人")
     p.add_argument("--bots", type=_bots_arg,
-                   help="机器人性格，一个字母一个：c 爱跟注 / t 紧凶 / l 松凶，比如 tl；a = 蓝图 AI（只能单挑）")
+                   help="机器人性格，一个字母一个：c 爱跟注 / t 紧凶 / l 松凶，比如 tl；a = 蓝图 AI、n = 网络 AI（都只能单挑）")
     p.add_argument("--stack", type=int, default=200, help="每人起始筹码（默认 200）")
     p.add_argument("--sb", type=int, default=1, help="小盲（默认 1）")
     p.add_argument("--bb", type=int, default=2, help="大盲（默认 2）")

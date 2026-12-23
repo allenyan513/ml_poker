@@ -9,6 +9,7 @@
     uv run arena --hero bp:p3-k10      # 换一个蓝图（data/blueprints/ 下的目录名）
     uv run arena --hero t --vs c,l     # 规则机器人之间也能打
     uv run arena --deals 2000          # 少打一点，快
+    uv run --group ml arena --hero net --vs c,t,l,bp   # 第四阶段的网络（需要 PyTorch；也可以写 deep arena）
 """
 
 from __future__ import annotations
@@ -30,11 +31,14 @@ def label(spec: str) -> str:
         return STYLES[spec].name
     if spec == "random":
         return "乱打"
+    if spec == "net" or spec.startswith("net:"):
+        return "网络" + (f"（{spec[4:]}）" if spec[4:] else "")
     return "蓝图" + (f"（{spec[3:]}）" if spec.startswith("bp:") else "")
 
 
 def make_bot(spec: str, seed: int):
-    """c / t / l 是三种规则机器人，random 是乱打，bp 是默认的蓝图，bp:名字 是指定的蓝图。"""
+    """c / t / l 是三种规则机器人，random 是乱打，bp 是默认的蓝图，bp:名字 是指定的蓝图；
+    net 是随代码带的网络，net:名字 是自己训练的（data/models/<名字>/）。"""
     if spec in STYLES:
         return Bot(spec, seed=seed)
     if spec == "random":
@@ -47,7 +51,10 @@ def make_bot(spec: str, seed: int):
             _LOADED[path] = load_strategy(path)
         meta, strategy = _LOADED[path]
         return BlueprintBot(strategy, meta, seed)
-    raise ValueError(f"不认识的机器人：{spec}（可选 c、t、l、random、bp、bp:名字）")
+    if spec == "net" or spec.startswith("net:"):
+        from .deep.agent import NetBot, policy_path   # 用到才装载 PyTorch：其余的机器人不需要它
+        return NetBot.load(policy_path(spec[4:] or None), seed)
+    raise ValueError(f"不认识的机器人：{spec}（可选 c、t、l、random、bp、bp:名字、net、net:名字）")
 
 
 def play(bots, holes, board, button: int) -> tuple[int, int]:
@@ -101,15 +108,16 @@ def verdict(mean: float, se: float) -> str:
     return ("赢" if mean > 0 else "输") + ("，非常显著" if abs(mean) > 4 * se else "，显著")
 
 
-def main(argv=None, out=None) -> None:
+def main(argv=None, out=None, hero: str = "bp", vs: str = "c,t,l") -> None:
     import argparse
     import sys
     import time
 
     out = out or sys.stdout
     parser = argparse.ArgumentParser(prog="arena", description="两个机器人在真引擎上单挑")
-    parser.add_argument("--hero", default="bp", help="主角：bp（默认的蓝图）、bp:名字、c、t、l、random")
-    parser.add_argument("--vs", default="c,t,l", help="对手，逗号分开（默认 c,t,l 三种规则机器人）")
+    parser.add_argument("--hero", default=hero,
+                        help=f"主角（默认 {hero}）：bp 蓝图、bp:名字、net 网络（需要 PyTorch）、net:名字、c、t、l、random")
+    parser.add_argument("--vs", default=vs, help=f"对手，逗号分开（默认 {vs}）")
     parser.add_argument("--deals", type=int, default=20_000, help="每个对手打多少手牌，每手打两遍（默认 2 万）")
     parser.add_argument("--workers", type=int, help="用几个进程（默认有几个核用几个）")
     parser.add_argument("--seed", type=int, default=1)
@@ -124,6 +132,8 @@ def main(argv=None, out=None) -> None:
             make_bot(spec, 0)
     except (ValueError, FileNotFoundError) as err:
         parser.error(str(err))
+    except ImportError:
+        parser.error("网络需要 PyTorch：用 uv run --group ml arena ...（或 pnpm poker:deep arena ...）")
     say(f"{label(args.hero)} 对 {len(villains)} 个对手，各 {args.deals:,} 手牌 × 2 遍（换底牌和位置），每手 100 个大盲重新开始。")
     say()
     say(f"  {'对手':<10}{'每百手赢（大盲）':>14}{'':4}{'结论'}")
@@ -133,7 +143,10 @@ def main(argv=None, out=None) -> None:
         say(f"  {label(villain):<10}{100 * r['mean']:>+12.1f} ±{100 * r['se']:<6.1f}  {verdict(r['mean'], r['se'])}"
             f"   （{time.perf_counter() - started:.0f} 秒）")
         c = r["counts"]
-        if c.get("decisions"):
+        if c.get("decisions") and args.hero.startswith("net"):   # 网络什么牌都答得上来，只会走出下注树
+            say(f"  {'':<10}  {label(args.hero)}行动 {c['decisions']:,} 次，其中 {c['off_tree'] / c['decisions']:.1%} "
+                f"走出了它认识的下注树（改用保守打法）")
+        elif c.get("decisions"):
             say(f"  {'':<10}  {label(args.hero)}行动 {c['decisions']:,} 次，其中 {c['off_tree'] / c['decisions']:.1%} 走出了蓝图，"
                 f"{c['unseen'] / c['decisions']:.1%} 是蓝图没见过的决策点")
 

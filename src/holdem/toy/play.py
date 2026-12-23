@@ -35,7 +35,8 @@ from .mccfr import MCCFR
 from .pushfold import PUBLIC_RANGE, PUBLIC_SHARE, PushFold, grid, parse_range, share
 
 GAMES = {"kuhn": Kuhn, "leduc": Leduc, "pushfold": PushFold}
-ALGOS = {"cfr": "CFR", "mccfr": "抽样 CFR"}
+ALGOS = {"cfr": "CFR", "mccfr": "抽样 CFR", "deep": "Deep CFR"}
+TRAINED_ELSEWHERE = {"deep": "pnpm poker:deep"}  # 这里只能看它、和它打；训练要用 PyTorch，在 holdem/deep/ 里
 RULES = {
     "kuhn": "规则：3 张牌 J < Q < K，每人发 1 张。各放 1 个底注，只有一轮下注，每次只能下 1 个。\n"
             "      没人下注摊牌赢 1；下注被跟后摊牌赢 2；弃牌的人输 1。",
@@ -425,7 +426,8 @@ def main(argv=None, input_fn=input, out=None) -> None:
     parser.add_argument("--train", nargs="?", const=0, type=int, metavar="轮数",
                         help="训练并存下策略（默认 Kuhn 10 万轮；Leduc 原版 1 万轮、抽样版 50 万轮）")
     parser.add_argument("--algo", choices=sorted(ALGOS), default="cfr",
-                        help="用哪种算法：cfr 每轮走完整棵树（默认），mccfr 每轮只抽样走一小部分")
+                        help="用哪种算法：cfr 每轮走完整棵树（默认），mccfr 每轮只抽样走一小部分；"
+                             "deep 是神经网络版，只能 --show 和 --opponent cfr，训练用 pnpm poker:deep")
     parser.add_argument("--deck", type=int, choices=sorted(DECKS), default=3, metavar="点数",
                         help="只对 Leduc：牌有几种点数（3 / 6 / 13，每种两张）。越多树越大")
     parser.add_argument("--stack", type=float, default=10, metavar="大盲数",
@@ -459,6 +461,8 @@ def main(argv=None, input_fn=input, out=None) -> None:
     if args.list:
         list_infosets(game, say, args.all)
         return
+    if args.algo in TRAINED_ELSEWHERE and (args.train is not None or args.race is not None):
+        parser.error(f"{ALGOS[args.algo]} 不在这里训练，用：{TRAINED_ELSEWHERE[args.algo]} {game.name} --train")
     if args.measure is not None:
         if args.measure and args.measure not in game.examples():
             parser.error(f"没有叫 {args.measure} 的策略，可选：{' / '.join(game.examples())}")
