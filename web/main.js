@@ -25,14 +25,19 @@ try {
 
 /** 调 Session 的一个方法。参数和返回值都是 JSON；做不了的请求返回 {ok: false, error}。 */
 function call(method, ...args) {
-  const text = session[method](...args.map((a) => (typeof a === 'object' ? JSON.stringify(a) : a)));
-  return JSON.parse(text);
+  try {
+    const text = session[method](...args.map((a) => (typeof a === 'object' ? JSON.stringify(a) : a)));
+    return JSON.parse(text);
+  } catch (err) { // Python 那边真的出了异常（不该发生）：留在控制台里，页面上说一声
+    console.error(err);
+    return { ok: false, error: `程序出错了：${String(err).trim().split('\n').pop()}` };
+  }
 }
 
 // ---- 页面上的状态 ----
 
 const DELAY = { think: 700, blind: 250, street: 650, refund: 450, showdown: 700, win: 650 }; // 毫秒
-let speed = 1;         // 停顿的倍数：0 = 不停
+let speed = Number(localStorage.getItem('poker.speed')) || 1; // 停顿的倍数，越小越快
 let config = null;     // 这一局的开局设置：{bots, stack, sb, bb}
 let ended = false;     // 点了“结束”：牌桌留着看，但不能再行动
 let S = null;          // 最近一次回复：座位、你的底牌、能做的动作、结果……
@@ -68,9 +73,9 @@ function renderSeats() {
   const n = S.seats.length;
   const html = S.seats.map((seat, i) => {
     // 你在正下方，其余的人顺时针排开（行动顺序也是顺时针）
+    // 这里只给方向（单位圆上的一个点），离桌子中心多远由样式表按屏幕宽窄决定
     const angle = Math.PI / 2 + (i * 2 * Math.PI) / n;
-    const x = 50 + 46 * Math.cos(angle);
-    const y = 50 + 52 * Math.sin(angle);
+    const at = `--cx:${Math.cos(angle).toFixed(4)};--cy:${Math.sin(angle).toFixed(4)}`;
     const folded = !seat.out && !T.in_hand[i];
     const allin = T.in_hand[i] && T.stacks[i] === 0 && !view.settled;
     const cls = ['seat', i === HUMAN ? 'me' : '', seat.out ? 'out' : '', folded ? 'folded' : '',
@@ -93,12 +98,8 @@ function renderSeats() {
     else if (view.won[i]) delta = `<span class="delta up">+${view.won[i]}</span>`;
     const style = seat.style ? `<span>${seat.style}</span>` : '';
     let bet = '';
-    if (T.bets[i] > 0) {
-      const bx = 50 + 30 * Math.cos(angle);
-      const by = 50 + 29 * Math.sin(angle);
-      bet = `<div class="bet" style="left:${bx}%;top:${by}%">${T.bets[i]}</div>`;
-    }
-    return `<div class="${cls}" style="left:${x}%;top:${y}%">
+    if (T.bets[i] > 0) bet = `<div class="bet" style="${at}">${T.bets[i]}</div>`;
+    return `<div class="${cls}" style="${at}">
       <div class="cards">${seatCards(i)}</div>
       <div class="plate">
         <div class="tags">${tags.join('')}</div>
@@ -143,9 +144,10 @@ function showActions() {
   $('btn-next').hidden = true;
   $('actions').hidden = false;
   $('btn-fold').hidden = !lg.fold;
-  $('btn-call').textContent = lg.check ? '过牌' : `跟注 ${lg.call}${lg.call_allin ? '（全下）' : ''}`;
+  $('btn-call').innerHTML = `${lg.check ? '过牌' : `跟注 ${lg.call}${lg.call_allin ? '（全下）' : ''}`}<kbd>C</kbd>`;
   const canRaise = lg.raise_max > 0;
   $('raise').hidden = !canRaise;
+  $('btn-raise').hidden = !canRaise;
   if (canRaise) {
     const fixed = lg.raise_min === lg.raise_max; // 只够全下：不用选数额
     $('raise-range').hidden = fixed;
@@ -156,7 +158,7 @@ function showActions() {
       input.step = 1;
     }
     $('presets').innerHTML = (fixed ? [] : lg.presets)
-      .map((p) => `<button type="button" class="btn small" data-to="${p.to}">${p.label}</button>`).join('');
+      .map((p) => `<button type="button" class="btn small" data-to="${p.to}" data-key="${p.key}">${p.label}</button>`).join('');
     const start = lg.presets.find((p) => p.key === 'half') || lg.presets[0];
     setRaise(start.to);
   }
@@ -170,7 +172,7 @@ function setRaise(value) {
   $('raise-range').value = to;
   $('raise-num').value = to;
   const word = to === lg.raise_max ? '全下' : lg.opening ? '下注' : '加注到';
-  $('btn-raise').textContent = `${word} ${to}`;
+  $('btn-raise').innerHTML = `${word} ${to}<kbd>R</kbd>`;
   $('btn-raise').dataset.to = to;
 }
 
@@ -178,6 +180,7 @@ function hideActions() {
   $('actions').hidden = true;
   $('btn-next').hidden = true;
   $('over').hidden = true;
+  setStatus(''); // “轮到你了”不能留到别人行动的时候
   clearHint();
 }
 
@@ -197,6 +200,11 @@ $('btn-call').addEventListener('click', () => act({ kind: S.legal.check ? 'check
 $('btn-raise').addEventListener('click', () => act({ kind: 'raise', amount: Number($('btn-raise').dataset.to) }));
 $('raise-range').addEventListener('input', (e) => setRaise(e.target.value));
 $('raise-num').addEventListener('change', (e) => setRaise(e.target.value));
+$('raise-num').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  setRaise(e.target.value); // 输完数字直接回车
+  $('btn-raise').click();
+});
 $('presets').addEventListener('click', (e) => {
   const button = e.target.closest('button[data-to]');
   if (button) setRaise(button.dataset.to);
@@ -380,7 +388,7 @@ function endGame() {
   openSummary('这一局的战绩', stats);
 }
 
-const signed = (x, digits = 0) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(digits)}`;
+const signed = (x, digits = 0) => (x ? `${x > 0 ? '+' : '−'}${Math.abs(x).toFixed(digits)}` : '0');
 
 function openSummary(title, st) {
   const cls = st.net > 0 ? 'up' : st.net < 0 ? 'down' : '';
@@ -426,6 +434,39 @@ $('btn-setup').addEventListener('click', openSetup);
 $('summary-setup').addEventListener('click', openSetup);
 $('btn-stats').addEventListener('click', () => openSummary('这一局的战绩', call('state').stats));
 $('summary-close').addEventListener('click', () => { $('summary').hidden = true; });
+
+// ---- 节奏和快捷键 ----
+
+$('speed').value = String(speed);
+if ($('speed').selectedIndex < 0) $('speed').value = '1';
+$('speed').addEventListener('change', (e) => {
+  speed = Number(e.target.value);
+  localStorage.setItem('poker.speed', e.target.value);
+});
+
+const PRESET_KEYS = { m: 'min', h: 'half', p: 'pot', a: 'allin' };
+
+document.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  if (!$('setup').hidden || !$('summary').hidden) return; // 表单和战绩开着的时候不抢键盘
+  if (e.target.closest('input[type="number"], select, textarea')) return;
+  const key = e.key.toLowerCase();
+  const visible = (id) => !$(id).hidden && !$(id).closest('[hidden]');
+  if (key === 't') {
+    $('btn-hint').click();
+  } else if ((key === ' ' || key === 'enter' || key === 'n') && visible('btn-next')) {
+    $('btn-next').click();
+  } else if (visible('actions')) {
+    if (key === 'f' && visible('btn-fold')) $('btn-fold').click();
+    else if (key === 'c') $('btn-call').click();
+    else if (key === 'r' && visible('raise')) $('btn-raise').click();
+    else if (PRESET_KEYS[key] && visible('raise')) {
+      const preset = S.legal.presets.find((p) => p.key === PRESET_KEYS[key]);
+      if (preset) setRaise(preset.to);
+    } else return;
+  } else return;
+  e.preventDefault();
+});
 
 // ---- 开局设置 ----
 
@@ -502,7 +543,7 @@ $('setup-form').addEventListener('submit', (e) => {
 });
 
 // 调试和自动检查用：在控制台里可以直接 poker.call('state')
-window.poker = { call, newGame, get state() { return S; }, set speed(v) { speed = v; } };
+window.poker = { call, get state() { return S; }, set speed(v) { speed = v; } };
 
 $('loading').hidden = true;
 clearHint();
