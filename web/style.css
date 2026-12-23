@@ -544,6 +544,15 @@ select {
   animation: next-wait var(--wait, 2400ms) linear both;
 }
 @keyframes next-wait { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+#btn-next.auto.held::after { animation-play-state: paused; } /* the mouse rests on the button: the countdown stands still */
+.held-note { display: none; margin-left: 0.5em; font-family: var(--font-mono); font-size: 0.7rem; font-weight: 400; opacity: 0.8; }
+#btn-next.auto.held .held-note { display: inline; }
+
+/* ---------- settings ---------- */
+#settings .check + .check, #settings .check + .field { margin-top: 0.6rem; }
+.field { display: flex; align-items: center; gap: 0.6rem; font-size: 0.875rem; }
+.field select { padding: 0.2rem 0.4rem; font-family: var(--font-sans); font-size: 0.8125rem; color: var(--ink); }
+.sheet .row.start { justify-content: flex-start; margin-top: 0; }
 
 /* ---------- game settings: picking styles yourself, rules ---------- */
 #bots-detail summary { font-size: 0.8125rem; color: var(--ink-2); cursor: pointer; padding: 0.15rem 0; }

@@ -23,17 +23,7 @@
   <h1>Texas Hold'em <small>no-limit</small></h1>
   <p class="meta" id="meta"></p>
   <nav class="tools">
-    <label class="speed">Pace
-      <select id="speed">
-        <option value="1.7">Slow</option>
-        <option value="1" selected>Normal</option>
-        <option value="0.35">Fast</option>
-      </select>
-    </label>
-    <button type="button" class="btn small toggle" id="btn-sound" aria-pressed="true" title="Sound effects for actions, dealing and collecting chips">Sound</button>
-    <button type="button" class="btn small toggle" id="btn-auto" aria-pressed="true" title="When a hand ends, wait a moment and deal the next one automatically">Auto-deal</button>
-    <button type="button" class="btn small" id="btn-restart">Restart</button>
-    <button type="button" class="btn small" id="btn-end">End</button>
+    <button type="button" class="btn small" id="btn-settings" aria-haspopup="dialog">Settings</button>
   </nav>
 </header>
 
@@ -131,6 +121,41 @@
       <button type="submit" class="btn primary">Start</button>
     </div>
   </form>
+</div>
+
+<div class="overlay" id="settings" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <h2 id="settings-title">Settings</h2>
+    <fieldset>
+      <legend>Sound</legend>
+      <label class="check"><input type="checkbox" id="set-sound"><span>Sound effects
+        <small>Cards, chips, your turn, winning a pot.</small></span></label>
+      <label class="check"><input type="checkbox" id="set-voice"><span>Voice callouts
+        <small id="voice-note">A voice says each action out loud: "Fold", "Check", "Call", "Bet", "Raise", "All in".</small></span></label>
+    </fieldset>
+    <fieldset>
+      <legend>Flow</legend>
+      <label class="check"><input type="checkbox" id="set-auto"><span>Deal the next hand automatically
+        <small>After a short wait when a hand ends. Rest the mouse on the "Next hand" button to hold the table and look; move away to carry on.</small></span></label>
+      <label class="field">Pace
+        <select id="speed">
+          <option value="1.7">Slow</option>
+          <option value="1" selected>Normal</option>
+          <option value="0.35">Fast</option>
+        </select>
+      </label>
+    </fieldset>
+    <fieldset>
+      <legend>This game</legend>
+      <div class="row start">
+        <button type="button" class="btn" id="btn-restart">Restart</button>
+        <button type="button" class="btn" id="btn-end">End</button>
+      </div>
+    </fieldset>
+    <div class="row">
+      <button type="button" class="btn primary" id="settings-close">Done</button>
+    </div>
+  </div>
 </div>
 
 <div class="overlay" id="summary" hidden>
