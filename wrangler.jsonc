@@ -1,0 +1,10 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // 德州扑克网页版：纯静态站点，没有 main。牌局逻辑是浏览器里 Pyodide 跑的同一份 Python（dist/holdem.zip）。
+  // 部署用 pnpm deploy:poker：先 python -m web.build 生成 dist/，再从仓库根目录 wrangler deploy -c 这个文件。
+  "name": "poker",
+  "compatibility_date": "2026-09-15",
+  "workers_dev": false,
+  "routes": [{ "pattern": "poker.ligangyan.com", "custom_domain": true }],
+  "assets": { "directory": "./dist", "not_found_handling": "404-page" }
+}

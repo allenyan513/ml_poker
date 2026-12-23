@@ -4,6 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>德州扑克 · 无限注</title>
+<meta name="description" content="在浏览器里和机器人打无限注德州扑克：2 到 6 人桌，三种规则打法和一个自己练出来的 CFR 蓝图 AI，轮到你时给出赔率、胜率和建议。">
+<link rel="canonical" href="https://poker.ligangyan.com/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="德州扑克 · 无限注">
+<meta property="og:description" content="和机器人打无限注德州扑克，带赔率、胜率和建议。对手里有一个从零练出来的 CFR AI。">
+<meta property="og:url" content="https://poker.ligangyan.com/">
+<meta name="theme-color" content="#faf8f3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141311" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2323604a'/%3E%3Ctext x='16' y='24' font-size='22' text-anchor='middle' fill='%23fffdf8'%3E%E2%99%A0%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <!-- 提前开始下载 Python 运行时（十来兆的 wasm），不等脚本执行到那儿 -->
 <link rel="preload" href="https://cdn.jsdelivr.net/pyodide/v314.0.7/full/pyodide.asm.wasm" as="fetch" crossorigin>
@@ -39,10 +48,14 @@
         </div>
       </div>
       <div id="seats"></div>
+      <div id="fx"></div>
     </div>
 
     <div class="controls" id="controls">
-      <p class="status" id="status" aria-live="polite"></p>
+      <div class="says">
+        <p class="status" id="status" aria-live="polite"></p>
+        <p class="brief" id="hint-brief"></p>
+      </div>
       <!-- 上面一行选数额，下面一行是这次能做的动作：不能做的按钮直接不出现 -->
       <div class="actions" id="actions" hidden>
         <div class="raise" id="raise">
@@ -79,6 +92,7 @@
     </section>
     <p class="keys">快捷键：<kbd>F</kbd> 弃牌 · <kbd>C</kbd> 过牌 / 跟注 · <kbd>R</kbd> 按现在的数额下注 / 加注 ·
       <kbd>M</kbd> <kbd>H</kbd> <kbd>P</kbd> <kbd>A</kbd> 把数额调到最小 / 半池 / 满池 / 全下 · <kbd>空格</kbd> 马上发下一手 · <kbd>T</kbd> 开关提示</p>
+    <p class="credit">规则、机器人和 AI 都是从零写的 Python，就在你的浏览器里跑 · <a href="https://ligangyan.com/zh/">颜力刚</a></p>
   </aside>
 </main>
 

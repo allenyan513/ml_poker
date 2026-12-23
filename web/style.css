@@ -80,21 +80,24 @@ main {
 }
 
 /* ---------- 牌桌 ---------- */
+/* .table 这个方框装下牌桌上的所有东西：座位贴着方框的边放，绝不出框；
+   毡面比方框小一圈，座位压在桌沿上。座位在哪由 main.js 给两个 0～1 的数（--x、--y）。 */
 .table {
   position: relative;
+  container-type: inline-size;
   width: 100%;
   max-width: 60rem;
-  margin: 3.25rem auto 5.5rem;
-  aspect-ratio: 2 / 1;
-  min-height: 25rem;
-  --rx: 46%; /* 座位离桌子中心多远（横、竖），窄屏上往里收 */
-  --ry: 52%;
-  --bx: 30%; /* 各人面前的注离中心多远 */
-  --by: 29%;
+  margin: 0.75rem auto 1rem;
+  /* 高度跟着屏幕走：顶栏 + 牌桌 + 操作栏正好一屏，轮到你时不用滚动 */
+  height: clamp(30rem, calc(100dvh - 14.75rem), 38rem);
+  --seat-w: 9rem;
+  --cards-h: 3.7rem;                         /* 座位上放牌的那一格：高度固定，亮牌时座位不会变高 */
+  --seat-h: calc(var(--cards-h) + 4.85rem);  /* 牌 + 名牌 3.15 + 说的话 1.2 + 两条缝 0.5 */
+  --bet-dx: clamp(5.5rem, 14cqw, 9rem);      /* 面前的注离座位中心多远（横向；竖向贴着座位的边） */
 }
 .felt {
   position: absolute;
-  inset: 0 4%;
+  inset: 3.6rem 3.25rem 4.6rem;
   border-radius: 999px;
   background: radial-gradient(ellipse at 50% 40%, var(--felt), var(--felt-deep));
   border: 0.75rem solid var(--rail);
@@ -118,9 +121,12 @@ main {
   padding: 0.15rem 0.7rem;
   border-radius: 999px;
 }
-.pot b { color: var(--gold); font-weight: 600; }
-.banner { min-height: 1.3rem; font-size: 0.875rem; color: #f3efe4; text-align: center; text-shadow: 0 1px 2px rgb(0 0 0 / 0.5); }
-.banner div { animation: deal 0.28s ease-out; }
+.pot b { display: inline-block; color: var(--gold); font-weight: 600; }
+.banner { min-height: 1.3rem; max-width: 26rem; font-size: 0.875rem; color: #f3efe4; text-align: center; text-shadow: 0 1px 2px rgb(0 0 0 / 0.5); }
+.banner div { animation: rise 0.28s ease-out; }
+@keyframes rise { from { transform: translateY(0.4rem); opacity: 0; } }
+/* 飞来飞去的筹码画在这一层：盖在座位上面，不挡点击 */
+#fx { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
 
 /* ---------- 牌 ---------- */
 .card {
@@ -148,37 +154,40 @@ main {
 .card.slot { background: none; box-shadow: none; border: 1px dashed rgb(255 255 255 / 0.22); }
 .card.small { --w: 1.8rem; }
 .card.big { --w: 3.3rem; }
-.card.new { animation: deal 0.28s ease-out; }
-@keyframes deal { from { transform: translateY(-0.6rem) scale(0.9); opacity: 0; } }
-
 /* ---------- 座位 ---------- */
 .seat {
+  --h: var(--seat-h);
   position: absolute;
-  left: calc(50% + var(--cx) * var(--rx));
-  top: calc(50% + var(--cy) * var(--ry));
+  left: calc(var(--x) * (100% - var(--seat-w)) + var(--seat-w) / 2);
+  top: calc(var(--y) * (100% - var(--h)) + var(--h) / 2);
   transform: translate(-50%, -50%);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 0.25rem;
-  width: 9rem;
+  width: var(--seat-w);
+  height: var(--h);
   text-align: center;
-  transition: opacity 0.2s;
 }
-.seat .cards { display: flex; gap: 0.2rem; min-height: 2.5rem; align-items: flex-end; }
+.seat.me { --h: calc(var(--seat-h) + 1rem); } /* 你的牌大一号 */
+.seat .cards { flex: none; display: flex; gap: 0.2rem; height: var(--cards-h); align-items: flex-end; perspective: 30rem; }
+.seat.me .cards { height: calc(var(--cards-h) + 1rem); }
+.seat > :not(.bet) { transition: opacity 0.25s; }
 .plate {
   position: relative;
   width: 100%;
   padding: 0.3rem 0.5rem 0.35rem;
+  line-height: 1.35;
   background: var(--bg);
   border: 1px solid var(--rule);
   border-radius: 0.5rem;
   box-shadow: 0 2px 6px rgb(0 0 0 / 0.18);
 }
-.plate .name { font-size: 0.875rem; font-weight: 600; white-space: nowrap; }
+.plate .name { font-size: 0.875rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .plate .name span { font-family: var(--font-mono); font-size: 0.6875rem; font-weight: 400; color: var(--muted); margin-left: 0.3em; }
-.plate .stack { font-family: var(--font-mono); font-size: 0.875rem; }
-.plate .tags { position: absolute; top: -0.6rem; right: -0.4rem; display: flex; gap: 0.15rem; }
+.plate .stack { font-family: var(--font-mono); font-size: 0.875rem; white-space: nowrap; }
+/* 庄家的标记挂在左上角，大小盲挂在右上角：单挑时一个人两个标记，也不会盖住名字 */
+.plate .tags { position: absolute; top: -0.6rem; left: -0.4rem; right: -0.4rem; display: flex; justify-content: flex-end; gap: 0.15rem; pointer-events: none; }
 .tag {
   font-family: var(--font-mono);
   font-size: 0.625rem;
@@ -188,10 +197,12 @@ main {
   background: var(--ink);
   color: var(--bg);
 }
-.tag.dealer { background: var(--gold); color: #1b1a17; }
+.tag.dealer { background: var(--gold); color: #1b1a17; margin-right: auto; }
 .seat .said {
+  flex: none;
   font-size: 0.75rem;
   line-height: 1.2rem;
+  height: 1.2rem;
   padding: 0 0.55rem;
   border-radius: 999px;
   background: var(--bg);
@@ -199,23 +210,39 @@ main {
   white-space: nowrap;
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.2);
 }
-.seat .said:empty { visibility: hidden; height: 1.2rem; }
-.seat.acting .plate { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent), 0 2px 6px rgb(0 0 0 / 0.18); }
-.seat.folded { opacity: 0.45; }
-.seat.out { opacity: 0.3; }
-.seat.winner .plate { border-color: var(--gold); box-shadow: 0 0 0 2px var(--gold), 0 2px 10px rgb(233 196 106 / 0.6); }
+.seat .said:empty { visibility: hidden; }
+/* 轮到谁：名牌外面一圈朱砂色，一呼一吸 */
+.seat.acting .plate { border-color: var(--accent); animation: turn 1.3s ease-in-out infinite; }
+@keyframes turn {
+  0%, 100% { box-shadow: 0 0 0 2px var(--accent), 0 2px 6px rgb(0 0 0 / 0.18); }
+  50% { box-shadow: 0 0 0 2px var(--accent), 0 0 0 7px color-mix(in srgb, var(--accent) 28%, transparent); }
+}
+/* 机器人在想：三个点轮流亮 */
+.dots { display: inline-flex; gap: 0.2rem; align-items: center; height: 1.2rem; }
+.dots i { width: 0.3rem; height: 0.3rem; border-radius: 50%; background: currentColor; animation: dot 1s infinite; }
+.dots i:nth-child(2) { animation-delay: 0.15s; }
+.dots i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes dot { 0%, 60%, 100% { opacity: 0.25; transform: none; } 30% { opacity: 1; transform: translateY(-0.15rem); } }
+.seat.folded > :not(.bet) { opacity: 0.45; }
+.seat.out > :not(.bet) { opacity: 0.3; }
+.seat.winner .plate { border-color: var(--gold); animation: won 0.5s ease-out both; }
+@keyframes won {
+  from { box-shadow: 0 0 0 0 var(--gold), 0 0 0 rgb(233 196 106 / 0); transform: scale(1.06); }
+  to { box-shadow: 0 0 0 2px var(--gold), 0 2px 10px rgb(233 196 106 / 0.6); transform: none; }
+}
 .plate .delta { font-weight: 600; margin-left: 0.3em; }
 .plate .delta.up { color: #2f8f5b; }
 .plate .delta.down { color: var(--accent); }
 
-/* 每人面前这条街已经下的注 */
+/* 每人面前这条街已经下的注：挂在座位上，朝桌子中心的方向挪出去（方向 --bx、--by 也由 main.js 给） */
 .bet {
   position: absolute;
-  left: calc(50% + var(--cx) * var(--bx));
-  top: calc(50% + var(--cy) * var(--by));
+  left: calc(50% + var(--bx) * var(--bet-dx));
+  top: calc(50% + var(--by) * (var(--h) / 2 + 1.3rem));
   transform: translate(-50%, -50%);
   font-family: var(--font-mono);
   font-size: 0.8125rem;
+  line-height: 1.4;
   color: #1b1a17;
   background: var(--gold);
   padding: 0.05rem 0.55rem;
@@ -238,7 +265,12 @@ main {
   border: 1px solid var(--rule);
   border-radius: 0.75rem;
 }
+.controls { transition: border-color 0.2s, box-shadow 0.2s; }
+.controls.live { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.says { min-width: 0; }
 .status { margin: 0; color: var(--ink-2); }
+.brief { display: none; margin: 0; font-size: 0.8125rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.brief b { color: var(--accent); font-weight: 600; }
 .status.error { color: var(--accent); }
 .actions { display: contents; }
 .buttons, #btn-next, .over { grid-row: 2; grid-column: 1 / -1; justify-self: end; }
@@ -268,6 +300,9 @@ main {
   color: var(--ink-2);
 }
 @media (hover: none) { .keys, .btn kbd { display: none; } } /* 触屏上没有键盘 */
+.credit { margin: 0; font-size: 0.75rem; color: var(--muted); }
+.credit a { color: var(--ink-2); text-underline-offset: 0.2em; }
+.credit a:hover { color: var(--accent); }
 .raise { display: flex; align-items: center; justify-content: flex-end; gap: 0.5rem; }
 .presets { display: flex; gap: 0.25rem; }
 .raise input[type='range'] { width: 11rem; accent-color: var(--accent); }
@@ -389,24 +424,84 @@ select {
 #loading span { font-family: var(--font-mono); font-size: 0.8125rem; color: var(--muted); }
 #loading.failed span { color: var(--accent); white-space: pre-wrap; text-align: left; max-width: 80vw; }
 
-/* ---------- 窄屏 ---------- */
-@media (max-width: 940px) {
+/* ---------- 窄一点：提示和记录挪到牌桌下面 ---------- */
+@media (max-width: 1100px) {
   main { grid-template-columns: minmax(0, 1fr); }
   .side { padding-top: 0; }
+  .brief { display: block; } /* 提示面板不在眼前了：操作栏里留一行最要紧的 */
 }
+
+/* ---------- 竖屏（手机）：牌桌竖过来，操作栏钉在屏幕底下 ---------- */
 @media (max-width: 720px) {
-  .table { aspect-ratio: 4 / 5; margin: 3rem auto 5.5rem; --rx: 33%; --bx: 10%; --by: 24%; }
-  .felt { inset: 0 6%; border-radius: 9rem; }
-  .seat { width: 7rem; }
-  .card { --w: 2.1rem; }
-  .card.big { --w: 2.7rem; }
-  .card.small { --w: 1.5rem; }
-  .controls { grid-template-columns: minmax(0, 1fr); }
-  .raise { grid-row: 2; flex-wrap: wrap; justify-content: flex-start; }
-  .buttons, #btn-next, .over { grid-row: 3; }
+  .bar { gap: 0.3rem 0.75rem; padding: 0.6rem var(--gutter) 0.5rem; }
+  .bar h1 { font-size: 1.15rem; }
+  .bar h1 small { display: none; }
+  .meta { font-size: 0.6875rem; }
+  .tools { width: 100%; margin-left: 0; justify-content: space-between; }
+  main { padding-top: 0; padding-bottom: 1rem; }
+  /* 牌桌的高度 = 一屏减去顶栏和操作栏，所以轮到你时不用滚动就能看到按钮 */
+  .table {
+    height: clamp(24rem, calc(100dvh - 18.3rem), 36rem);
+    margin: 0.4rem auto 0.5rem;
+    --seat-w: 5.6rem;
+    --cards-h: 2.65rem;
+    --seat-h: calc(var(--cards-h) + 4.15rem);
+  }
+  .felt { inset: 2.3rem 1.5rem 3.3rem; border-width: 0.6rem; border-radius: 7.5rem; }
+  /* 公共牌几乎和桌面一样宽，所以两边的座位不和它放在同一个高度：对手排在它的上面和下面（--px、--py） */
+  .middle { top: 37%; bottom: auto; justify-content: flex-start; gap: 0.35rem; }
+  .board { gap: 0.25rem; }
+  .banner { display: none; } /* 谁赢了多少：看操作栏那一行和本手记录 */
+  .seat {
+    gap: 0.2rem;
+    left: calc(var(--px) * (100% - var(--seat-w)) + var(--seat-w) / 2);
+    top: calc(var(--py) * (100% - var(--h)) + var(--h) / 2);
+  }
+  .plate { padding: 0.2rem 0.35rem 0.25rem; line-height: 1.3; }
+  .plate .name, .plate .stack { font-size: 0.78rem; }
+  .plate .tags { top: -0.55rem; left: -0.25rem; right: -0.25rem; }
+  .seat .said { font-size: 0.6875rem; line-height: 1.15rem; height: 1.15rem; padding: 0 0.4rem; }
+  .bet {
+    left: calc(50% + var(--pbx) * 4.05rem);
+    top: calc(50% + var(--pby) * (var(--h) / 2 + 0.8rem));
+    font-size: 0.75rem;
+    padding: 0 0.45rem;
+  }
+  .card { --w: 1.85rem; }
+  .card.big { --w: 2.6rem; }
+  .card.small { --w: 1.35rem; }
+
+  .controls {
+    position: sticky;
+    bottom: 0;
+    z-index: 3;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: 0.45rem;
+    min-height: 11.75rem;
+    margin: 0 calc(-1 * var(--gutter));
+    padding: 0.6rem var(--gutter) calc(0.6rem + env(safe-area-inset-bottom));
+    border-width: 1px 0 0;
+    border-radius: 0.9rem 0.9rem 0 0;
+    box-shadow: 0 -0.4rem 1.2rem rgb(0 0 0 / 0.16);
+  }
+  .controls.live { box-shadow: 0 -1px 0 var(--accent), 0 -0.4rem 1.2rem rgb(0 0 0 / 0.16); }
+  .status { font-size: 0.9375rem; }
+  .raise { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.4rem 0.5rem; }
+  .presets { grid-column: 1; justify-content: space-between; }
+  .presets .btn { flex: 1 1 0; padding: 0.35rem 0; }
+  .raise input[type='number'] { grid-column: 2; grid-row: 1; width: 4.5rem; padding: 0.3rem 0.45rem; }
+  .raise input[type='range'] { grid-column: 1 / -1; width: 100%; margin: 0.15rem 0; }
+  .buttons, #btn-next, .over { grid-row: auto; }
   .buttons { justify-self: stretch; flex-wrap: nowrap; }
-  .buttons .btn { flex: 1 1 0; min-width: 0; padding: 0.6rem 0.3rem; }
+  .buttons .btn { flex: 1 1 0; min-width: 0; padding: 0.7rem 0.3rem; }
+  #btn-next { justify-self: stretch; padding: 0.7rem; }
   .btn kbd { display: none; }
+}
+
+/* 不想看动画的人：系统里关了“减弱动态效果”就全部不动（main.js 里飞的筹码和发牌也看这个开关） */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
 /* ---------- 声音 / 自动发牌的开关，自动发下一手的进度 ---------- */
@@ -434,6 +529,3 @@ select {
 .check { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.875rem; cursor: pointer; }
 .check input { margin-top: 0.25rem; accent-color: var(--accent); }
 .check small { display: block; margin-top: 0.15rem; color: var(--muted); font-size: 0.75rem; line-height: 1.5; }
-@media (max-width: 720px) {
-  .tools { flex-wrap: wrap; justify-content: flex-end; }
-}

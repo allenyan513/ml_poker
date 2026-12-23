@@ -47,11 +47,82 @@ let S = null;          // 最近一次回复：座位、你的底牌、能做的
 let T = null;          // 现在画在桌上的牌桌（筹码、本轮投入、底池、公共牌）
 let view = {};         // 只和显示有关的东西：谁在想、谁刚说了什么、亮了什么牌
 let playing = 0;       // 每开一局加一：旧的一局里还在等的停顿醒来后发现对不上就自己退出
+let games = 0;         // 开过几局：换了一局，桌上的座位要重新摆
 
 const pause = (kind) => sleep(DELAY[kind] * speed);
 
 function resetView() {
-  view = { acting: null, said: {}, shown: {}, won: {}, fresh: [], banner: [], settled: false };
+  view = { acting: null, said: {}, shown: {}, won: {}, fresh: [], banner: [], settled: false, dealing: false };
+}
+
+// ---- 动画用的小工具 ----
+// 动画只是好看：牌桌上的数都已经是事件发生之后的了，动画放不放、放到一半被打断，都不影响牌局。
+
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+const noMotion = () => still.matches;
+const tempo = () => Math.min(1.25, Math.max(0.45, speed)); // 动画跟着“节奏”快慢，但不会慢到拖沓、快到看不见
+const EASE = 'cubic-bezier(0.2, 0.7, 0.3, 1)';
+const DEAL_GAP = 70;   // 发牌：一张接一张，隔多少毫秒
+const DEAL_FLY = 300;  // 一张牌从桌子中间飞到座位要多久
+const SWEEP = 380;     // 一条街打完，各人面前的注收进底池要多久
+
+function center(el) {
+  const r = el.getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+}
+
+/** 只在内容变了的时候改页面：正在放的动画不会被下一次重画打断。 */
+function put(el, html) {
+  if (el.shown === html) return false;
+  el.shown = html;
+  el.innerHTML = html;
+  return true;
+}
+
+/** 一枚筹码从 from 飞到 to（屏幕上的两个点），飞到就消失。 */
+function fly(text, from, to, delay = 0) {
+  if (noMotion()) return;
+  const box = $('table').getBoundingClientRect();
+  const chip = document.createElement('div');
+  chip.className = 'bet';
+  chip.textContent = text;
+  chip.style.left = `${from.x - box.left}px`;
+  chip.style.top = `${from.y - box.top}px`;
+  $('fx').append(chip);
+  const done = () => chip.remove();
+  chip.animate([
+    { transform: 'translate(-50%, -50%)', opacity: 1 },
+    { opacity: 1, offset: 0.8 },
+    { transform: `translate(calc(-50% + ${to.x - from.x}px), calc(-50% + ${to.y - from.y}px)) scale(0.7)`, opacity: 0 },
+  ], { duration: SWEEP * tempo(), delay, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', fill: 'both' }).finished.then(done, done);
+}
+
+// ---- 座位摆在哪 ----
+// 每个座位两个 0～1 的数：在牌桌这个方框里从左到右、从上到下的位置（样式表负责换算，并保证不出框）。
+// 另外两个数是“面前的注往哪个方向放”。你在正下方，其余的人顺时针排开（行动顺序也是顺时针）。
+
+function wideSpot(i, n) { // 横屏：均匀排在一个椭圆上，注朝桌子中心放
+  const at = (k) => Math.PI / 2 + (k * 2 * Math.PI) / n;
+  const [c, sn] = [Math.cos(at(i)), Math.sin(at(i))];
+  // 最靠边的那个座位正好贴到方框的左右两边（6 个人时不然会空出一截）
+  const reach = Math.max(...Array.from({ length: n }, (_, k) => Math.abs(Math.cos(at(k))))) || 1;
+  return [0.5 + (0.5 * c) / reach, 0.5 + 0.5 * sn, -c, -sn];
+}
+
+// 竖屏：公共牌横在中间，几乎和桌面一样宽，所以对手排在它的上面和下面，两边各一列
+const TALL = {
+  2: [[0.5, 0]],
+  3: [[0, 0.16], [1, 0.16]],
+  4: [[0, 0.2], [0.5, 0], [1, 0.2]],
+  5: [[0, 0.74], [0, 0.12], [1, 0.12], [1, 0.74]],
+  6: [[0, 0.74], [0, 0.16], [0.5, 0], [1, 0.16], [1, 0.74]],
+};
+
+function tallSpot(i, n) {
+  if (i === HUMAN) return [0.5, 1, 0, -1];
+  const [x, y] = TALL[n][i - 1];
+  if (x === 0.5) return [x, y, 0, 1];      // 正上方：注放在下面
+  return [x, y, x < 0.5 ? 1 : -1, 0];      // 两边：注放在靠里的一侧
 }
 
 // ---- 画 ----
@@ -63,67 +134,212 @@ function cardHtml(code, cls = '') {
   return `<span class="card ${red} ${cls}"><b>${rank}</b><i>${SUITS[code[1]]}</i></span>`;
 }
 
-function seatCards(i) {
+let seatEls = [];   // 每个座位在页面上的几块：只建一次，之后只改变了的地方
+let seatsOf = -1;   // 这些座位是第几局的
+
+function buildSeats() {
+  const n = S.seats.length;
+  $('seats').innerHTML = '';
+  $('fx').innerHTML = '';
+  seatEls = S.seats.map((seat, i) => {
+    const [x, y, bx, by] = wideSpot(i, n);
+    const [px, py, pbx, pby] = tallSpot(i, n);
+    const root = document.createElement('div');
+    root.style.cssText = `--x:${x.toFixed(4)};--y:${y.toFixed(4)};--bx:${bx.toFixed(4)};--by:${by.toFixed(4)};`
+      + `--px:${px};--py:${py};--pbx:${pbx};--pby:${pby}`;
+    root.innerHTML = `<div class="cards"></div>
+      <div class="plate">
+        <div class="tags"></div>
+        <div class="name"></div>
+        <div class="stack"><span class="num"></span><span class="delta"></span></div>
+      </div>
+      <div class="said"></div>
+      <div class="bet" hidden></div>`;
+    $('seats').append(root);
+    const q = (selector) => root.querySelector(selector);
+    return { root, cards: q('.cards'), plate: q('.plate'), tags: q('.tags'), name: q('.name'), num: q('.num'),
+      delta: q('.delta'), said: q('.said'), bet: q('.bet'), key: '', stack: null, wager: 0, cls: '' };
+  });
+}
+
+/** 座位上现在该放什么牌：''（没有）、'back'（两张背面）、或者亮出来的牌。 */
+function cardsKey(i) {
   const seat = S.seats[i];
   if (seat.out) return '';
-  if (i === HUMAN) return S.hole.map((c) => cardHtml(c, 'big')).join('');
-  if (view.shown[i]) return view.shown[i].cards.map((c) => cardHtml(c)).join('');
-  if (!T.in_hand[i]) return '';
-  return cardHtml(null, 'small') + cardHtml(null, 'small');
+  if (i === HUMAN) return S.hole.join(' ');
+  if (view.shown[i]) return view.shown[i].cards.join(' ');
+  return T.in_hand[i] ? 'back' : '';
+}
+
+function renderCards(el, i) {
+  const key = cardsKey(i);
+  if (key === el.key && !view.dealing) return;
+  const before = el.key;
+  el.key = key;
+  if (!key) {
+    // 弃牌：两张牌往桌子中间一扔。别的情况（出局、新的一手）直接收走
+    const cards = [...el.cards.children];
+    if (before !== 'back' || view.dealing || noMotion() || !cards.length) { el.cards.innerHTML = ''; return; }
+    const from = center(el.cards);
+    const to = center($('pot'));
+    const [dx, dy] = [(to.x - from.x) * 0.35, (to.y - from.y) * 0.35];
+    Promise.all(cards.map((card) => card.animate(
+      [{ opacity: 1 }, { transform: `translate(${dx}px, ${dy}px) rotate(18deg) scale(0.8)`, opacity: 0 }],
+      { duration: 260 * tempo(), easing: 'ease-in', fill: 'forwards' }).finished))
+      .catch(() => {}).then(() => { if (el.key === '') el.cards.innerHTML = ''; });
+    return;
+  }
+  const size = i === HUMAN ? 'big' : '';
+  el.cards.innerHTML = key === 'back'
+    ? cardHtml(null, 'small') + cardHtml(null, 'small')
+    : key.split(' ').map((c) => cardHtml(c, size)).join('');
+  if (noMotion()) return;
+  const cards = [...el.cards.children];
+  if (view.dealing) {
+    // 发牌：从桌子中间一张张飞过来，从庄家下一位开始，转两圈
+    const n = S.seats.length;
+    const live = S.seats.filter((seat) => !seat.out).length;
+    const order = S.seats.slice(0, n).map((_, k) => (S.button + 1 + k) % n).filter((k) => !S.seats[k].out).indexOf(i);
+    const from = center($('pot'));
+    cards.forEach((card, round) => {
+      const to = center(card);
+      card.animate([
+        { transform: `translate(${from.x - to.x}px, ${from.y - to.y}px) rotate(-25deg) scale(0.55)`, opacity: 0 },
+        { opacity: 1, offset: 0.25 },
+        { transform: 'none', opacity: 1 },
+      ], { duration: DEAL_FLY * tempo(), delay: (round * live + order) * DEAL_GAP * tempo(), easing: EASE, fill: 'backwards' });
+    });
+  } else if (before === 'back') {
+    // 摊牌：背面翻成正面
+    cards.forEach((card, k) => card.animate(
+      [{ transform: 'rotateY(90deg)' }, { transform: 'none' }],
+      { duration: 240 * tempo(), delay: k * 90 * tempo(), easing: 'ease-out', fill: 'backwards' }));
+  }
+}
+
+/** 发一圈牌一共要多久：发完再往下播，盲注不会和飞着的牌叠在一起。 */
+function dealTime() {
+  if (noMotion()) return 0;
+  const live = S.seats.filter((seat) => !seat.out).length;
+  return (2 * live * DEAL_GAP + DEAL_FLY) * tempo();
+}
+
+/** 筹码数变了：数字滚过去，不是跳过去。 */
+function renderStack(el, value) {
+  if (el.stack === value) return;
+  const from = el.stack;
+  el.stack = value;
+  el.roll = (el.roll || 0) + 1;
+  if (from === null || view.dealing || noMotion()) { el.num.textContent = value; return; }
+  const [mine, start, ms] = [el.roll, performance.now(), 420 * tempo()];
+  const tick = (now) => {
+    if (el.roll !== mine) return;
+    const t = Math.min(1, (now - start) / ms);
+    el.num.textContent = Math.round(from + (value - from) * (1 - (1 - t) ** 3));
+    if (t < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+/** 面前的注：新下的从名牌那儿滑出来，加注的时候跳一下。 */
+function renderBet(el, value) {
+  if (el.wager === value) return;
+  const before = el.wager;
+  el.wager = value;
+  el.bet.hidden = value <= 0;
+  if (value <= 0) return;
+  el.bet.textContent = value;
+  if (noMotion()) return;
+  const [a, b] = [center(el.plate), center(el.bet)];
+  const frames = before > 0
+    ? [{ transform: 'translate(-50%, -50%) scale(1.25)' }, { transform: 'translate(-50%, -50%)' }]
+    : [{ transform: `translate(calc(-50% + ${a.x - b.x}px), calc(-50% + ${a.y - b.y}px)) scale(0.5)`, opacity: 0.2 },
+      { transform: 'translate(-50%, -50%)', opacity: 1 }];
+  el.bet.animate(frames, { duration: 240 * tempo(), easing: EASE });
 }
 
 function renderSeats() {
-  const n = S.seats.length;
-  const html = S.seats.map((seat, i) => {
-    // 你在正下方，其余的人顺时针排开（行动顺序也是顺时针）
-    // 这里只给方向（单位圆上的一个点），离桌子中心多远由样式表按屏幕宽窄决定
-    const angle = Math.PI / 2 + (i * 2 * Math.PI) / n;
-    const at = `--cx:${Math.cos(angle).toFixed(4)};--cy:${Math.sin(angle).toFixed(4)}`;
+  if (seatsOf !== games || seatEls.length !== S.seats.length) {
+    buildSeats();
+    seatsOf = games;
+  }
+  S.seats.forEach((seat, i) => {
+    const el = seatEls[i];
     const folded = !seat.out && !T.in_hand[i];
     const allin = T.in_hand[i] && T.stacks[i] === 0 && !view.settled;
     const cls = ['seat', i === HUMAN ? 'me' : '', seat.out ? 'out' : '', folded ? 'folded' : '',
-      view.acting === i ? 'acting' : '', view.won[i] ? 'winner' : ''].join(' ');
+      view.acting === i ? 'acting' : '', view.won[i] ? 'winner' : ''].filter(Boolean).join(' ');
+    if (el.cls !== cls) el.root.className = el.cls = cls;
     const tags = [];
     if (!seat.out) {
       if (i === S.button) tags.push('<span class="tag dealer">庄</span>');
       if (i === S.sb_seat) tags.push('<span class="tag">小盲</span>');
       if (i === S.bb_seat) tags.push('<span class="tag">大盲</span>');
     }
+    put(el.tags, tags.join(''));
+    put(el.name, seat.name + (seat.style ? `<span>${seat.style}</span>` : ''));
     let said = view.said[i] || '';
     if (seat.out) said = '出局';
     else if (view.shown[i]) said = view.shown[i].made;
     else if (folded) said = '弃牌';
+    else if (view.acting === i && i !== HUMAN) said = '<span class="dots" aria-label="在想"><i></i><i></i><i></i></span>'; // 又轮到他：上一次说的话让位
     else if (allin && !said) said = '全下';
+    put(el.said, said);
     // 分钱时先显示从池里拿到多少；这手牌结清以后换成每个人的净输赢
-    let delta = '';
     const net = view.settled ? S.result.deltas[i] : 0;
+    let delta = '';
     if (net) delta = `<span class="delta ${net > 0 ? 'up' : 'down'}">${net > 0 ? '+' : '−'}${Math.abs(net)}</span>`;
     else if (view.won[i]) delta = `<span class="delta up">+${view.won[i]}</span>`;
-    const style = seat.style ? `<span>${seat.style}</span>` : '';
-    let bet = '';
-    if (T.bets[i] > 0) bet = `<div class="bet" style="${at}">${T.bets[i]}</div>`;
-    return `<div class="${cls}" style="${at}">
-      <div class="cards">${seatCards(i)}</div>
-      <div class="plate">
-        <div class="tags">${tags.join('')}</div>
-        <div class="name">${seat.name}${style}</div>
-        <div class="stack">${T.stacks[i]}${delta}</div>
-      </div>
-      <div class="said">${said}</div>
-    </div>${bet}`;
+    put(el.delta, delta);
+    renderStack(el, T.stacks[i]);
+    renderCards(el, i);
+    renderBet(el, T.bets[i]);
   });
-  $('seats').innerHTML = html.join('');
+  view.dealing = false;
 }
 
+let boardShown = []; // 桌上五个位置现在各画着什么
+
 function renderBoard() {
-  const cards = [];
-  for (let k = 0; k < 5; k += 1) {
-    const code = T.board[k];
-    cards.push(code ? cardHtml(code, view.fresh.includes(code) ? 'new' : '') : '<span class="card slot"></span>');
+  const board = $('board');
+  if (board.children.length !== 5) {
+    board.innerHTML = '<span class="card slot"></span>'.repeat(5);
+    boardShown = [];
   }
-  $('board').innerHTML = cards.join('');
-  $('pot').innerHTML = `底池 <b>${T.pot}</b>`;
-  $('banner').innerHTML = view.banner.map((line) => `<div>${line}</div>`).join('');
+  let turned = 0;
+  for (let k = 0; k < 5; k += 1) {
+    const code = T.board[k] || '';
+    if ((boardShown[k] || '') === code) continue;
+    boardShown[k] = code;
+    board.children[k].outerHTML = code ? cardHtml(code) : '<span class="card slot"></span>';
+    if (code && view.fresh.includes(code) && !noMotion()) {
+      // 翻牌三张一张接一张翻开
+      board.children[k].animate(
+        [{ transform: 'translateY(-0.5rem) rotateY(90deg)', opacity: 0.4 }, { transform: 'none', opacity: 1 }],
+        { duration: 280 * tempo(), delay: turned * 110 * tempo(), easing: 'ease-out', fill: 'backwards' });
+      turned += 1;
+    }
+  }
+  if (put($('pot'), `底池 <b>${T.pot}</b>`) && !noMotion()) {
+    $('pot').lastElementChild.animate([{ transform: 'scale(1.3)' }, { transform: 'none' }], { duration: 220, easing: 'ease-out' });
+  }
+  put($('banner'), view.banner.map((line) => `<div>${line}</div>`).join(''));
+}
+
+/** 一条街打完（或者有人赢了）：各人面前的注先收进底池。有东西要收就返回 true，播放的人等它飞完。 */
+function sweep(e) {
+  if (!T || e.type === 'hand' || noMotion() || seatsOf !== games) return false;
+  if (!e.table.bets.every((b) => b === 0)) return false;
+  const to = center($('pot'));
+  let any = false;
+  seatEls.forEach((el) => {
+    if (el.wager <= 0) return;
+    fly(el.wager, center(el.bet), to);
+    el.wager = 0;
+    el.bet.hidden = true;
+    any = true;
+  });
+  return any;
 }
 
 function render() {
@@ -132,8 +348,8 @@ function render() {
   const styles = S.seats.slice(1).map((seat) => seat.style);
   const rivals = styles.every(Boolean) ? styles.join('、') : `${styles.length} 个对手`;
   $('meta').textContent = `第 ${S.hand_no} 手 · 盲注 ${S.sb}/${S.bb} · 你 对 ${rivals}`;
+  renderBoard(); // 先画中间：发牌、收筹码的动画要量底池在哪
   renderSeats();
-  renderBoard();
   view.fresh = [];
 }
 
@@ -168,6 +384,7 @@ function showActions() {
     setRaise(start.to);
   }
   setStatus('轮到你了');
+  $('controls').classList.add('live');
   sound.play('yourturn');
   setTimeout(showHint, 0); // 先让按钮出来，再算提示（要模拟几千局）
 }
@@ -187,6 +404,7 @@ function hideActions() {
   $('btn-next').hidden = true;
   $('btn-next').classList.remove('auto');
   $('over').hidden = true;
+  $('controls').classList.remove('live');
   setStatus(''); // “轮到你了”不能留到别人行动的时候
   clearHint();
 }
@@ -256,6 +474,7 @@ function clearHint() {
   $('btn-hint').textContent = hintOn ? '关掉' : '打开';
   $('btn-hint').setAttribute('aria-pressed', String(hintOn));
   $('hint').innerHTML = `<p class="muted">${hintOn ? '轮到你的时候，这里显示赔率、胜率和建议。' : '提示已关闭。'}</p>`;
+  $('hint-brief').textContent = '';
 }
 
 function showHint() {
@@ -277,6 +496,8 @@ function showHint() {
     const groups = h.outs.map((o) => `${o.name} ${o.count} 张`).join('、');
     facts.push(['下一张', `${groups} <small>能改进，概率 ${pct(h.outs_chance)}</small>`]);
   }
+  // 屏幕窄的时候提示面板在牌桌下面，操作栏里留一行最要紧的
+  $('hint-brief').innerHTML = `建议 <b>${h.advice}</b> · 胜率 ${pct(h.equity)}${h.to_call ? `，至少要 ${pct(h.need)}` : ''}`;
   const short = h.to_call > 0 && h.equity < h.need;
   const need = h.to_call ? `<div class="need" style="left:${h.need * 100}%" data-label="至少 ${pct(h.need)}"></div>` : '';
   $('hint').innerHTML = `
@@ -343,6 +564,7 @@ function applyEvent(e) {
   sound.play(soundFor(e));
   if (e.type === 'hand') {
     resetView();
+    view.dealing = true;
   } else if (e.type === 'rebuy') {
     view.said[e.seat] = '再买入';
   } else if (e.type === 'action') {
@@ -354,7 +576,10 @@ function applyEvent(e) {
   } else if (e.type === 'showdown') {
     for (const h of e.hands) view.shown[h.seat] = h;
   } else if (e.type === 'win') {
-    for (const w of e.winners) view.won[w.seat] = (view.won[w.seat] || 0) + w.amount;
+    for (const w of e.winners) {
+      view.won[w.seat] = (view.won[w.seat] || 0) + w.amount;
+      if (seatEls[w.seat] && seatsOf === games) fly(`+${w.amount}`, center($('pot')), center(seatEls[w.seat].plate)); // 底池推给赢家
+    }
     const made = e.winners.map((w) => view.shown[w.seat]?.made).filter(Boolean)[0];
     view.banner.push(made ? `${e.text}（${made}）` : e.text);
   }
@@ -368,11 +593,20 @@ async function show(reply) {
     return;
   }
   S = reply;
+  if (reply.events.length) setStatus(''); // “某某在想…”到他行动为止，不留到发下一张牌的时候
   for (const e of reply.events) {
     if (DELAY[e.type]) await pause(e.type);
     if (mine !== playing) return;
+    if (sweep(e)) {
+      await sleep(SWEEP * tempo() * 0.8);
+      if (mine !== playing) return;
+    }
     applyEvent(e);
     render();
+    if (e.type === 'hand') {
+      await sleep(dealTime());
+      if (mine !== playing) return;
+    }
   }
   T = reply.table;
   if (reply.waiting === 'bot') {
@@ -412,6 +646,7 @@ function newGame() {
   const reply = call('new_game', config);
   if (!reply.ok) return reply.error;
   playing += 1;
+  games += 1;
   ended = false;
   hideActions();
   resetView();

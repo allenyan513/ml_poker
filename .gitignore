@@ -4,3 +4,5 @@ __pycache__/
 .pytest_cache/
 # 打牌时自动存的牌局记录不进 git
 /data/
+# pnpm deploy:poker 生成的上线目录
+/dist/

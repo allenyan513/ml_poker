@@ -14,7 +14,10 @@ pnpm poker --bots a                # 单挑蓝图 AI（第三阶段训练出来�
 pnpm poker:deep play               # 单挑网络 AI（第四阶段，需要 PyTorch；等价于 poker --bots n）
 pnpm poker --seed 7 --fast         # 固定发牌顺序，机器人不停顿
 pnpm poker --help                  # 全部参数（筹码、盲注、关提示、记录目录……）
+pnpm poker:web                     # 网页牌桌，http://localhost:8020（说明见 web/README.md）
 ```
+
+网页牌桌的线上地址是 <https://poker.ligangyan.com>：同一份 Python 在浏览器里跑（Pyodide），不用装任何东西。
 
 牌局中的命令：
 
