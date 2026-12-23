@@ -13,6 +13,10 @@
 <header class="bar">
   <h1>德州扑克 <small>无限注</small></h1>
   <p class="meta" id="meta"></p>
+  <nav class="tools">
+    <button type="button" class="btn small" id="btn-restart">重来</button>
+    <button type="button" class="btn small" id="btn-end">结束</button>
+  </nav>
 </header>
 
 <main>
@@ -41,6 +45,11 @@
         </div>
       </div>
       <button type="button" class="btn primary" id="btn-next" hidden>下一手</button>
+      <div class="over" id="over" hidden>
+        <button type="button" class="btn" id="btn-stats">看战绩</button>
+        <button type="button" class="btn" id="btn-setup">换对手</button>
+        <button type="button" class="btn primary" id="btn-again">再来一局</button>
+      </div>
     </div>
   </section>
 
@@ -58,6 +67,47 @@
     </section>
   </aside>
 </main>
+
+<div class="overlay" id="setup" hidden>
+  <form class="sheet" id="setup-form">
+    <h2>新的一局</h2>
+    <fieldset>
+      <legend>对手</legend>
+      <div class="count">
+        <button type="button" class="btn small" id="bots-less" aria-label="少一个对手">−</button>
+        <output id="bots-count">1</output>
+        <button type="button" class="btn small" id="bots-more" aria-label="多一个对手">+</button>
+        <span class="muted" id="bots-note"></span>
+      </div>
+      <div id="bots"></div>
+    </fieldset>
+    <fieldset>
+      <legend>起始筹码</legend>
+      <div class="choices" id="stack-choices"></div>
+    </fieldset>
+    <fieldset>
+      <legend>盲注</legend>
+      <div class="choices" id="blind-choices"></div>
+    </fieldset>
+    <p class="status error" id="setup-error"></p>
+    <div class="row">
+      <button type="button" class="btn" id="setup-cancel">取消</button>
+      <button type="submit" class="btn primary">开始</button>
+    </div>
+  </form>
+</div>
+
+<div class="overlay" id="summary" hidden>
+  <div class="sheet">
+    <h2 id="summary-title"></h2>
+    <div id="summary-body"></div>
+    <div class="row">
+      <button type="button" class="btn" id="summary-close">看牌桌</button>
+      <button type="button" class="btn" id="summary-setup">换对手</button>
+      <button type="button" class="btn primary" id="summary-again">再来一局</button>
+    </div>
+  </div>
+</div>
 
 <div id="loading"><div><b>德州扑克</b><span id="loading-text">正在加载…</span></div></div>
 

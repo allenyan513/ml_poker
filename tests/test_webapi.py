@@ -172,6 +172,8 @@ def test_bad_requests_are_refused_and_change_nothing():
         assert not reply["ok"] and reply["error"], bad
     assert not json.loads(s.next_hand())["ok"]  # 这一手还没打完
     assert json.loads(s.state()) == before
+    # 打到一半时的战绩不算这一手：大盲已经下了，但净输赢还是 0
+    assert before["table"]["stacks"][0] < 200 and before["stats"]["net"] == 0 and before["stats"]["hands"] == 0
 
     # 页面里的数字是浮点：12.0 这样的整数值要认
     lg = r["legal"]

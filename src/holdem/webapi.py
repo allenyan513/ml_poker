@@ -350,7 +350,9 @@ class Session:
 
     def _stats(self) -> dict:
         st, cfg = self.stats, self.config
-        now = self.game.stacks[HUMAN]
+        game = self.game
+        # 打到一半就结束的那手不算：按这手开始前的筹码记
+        now = game.stacks[HUMAN] if game.hand_over else game.start_stacks[HUMAN]
         net = now - cfg["stack"]
         return {"hands": st["hands"], "won": st["won"], "biggest": st["biggest"],
                 "start": cfg["stack"], "now": now, "net": net, "net_bb": net / cfg["bb"],

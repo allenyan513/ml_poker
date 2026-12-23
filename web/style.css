@@ -65,6 +65,7 @@ button, input, select { font: inherit; color: inherit; }
 .bar h1 { margin: 0; font-family: var(--font-serif); font-size: 1.5rem; font-weight: 600; letter-spacing: 0.01em; }
 .bar h1 small { font-family: var(--font-mono); font-size: 0.75rem; font-weight: 400; color: var(--muted); margin-left: 0.4em; }
 .meta { margin: 0; font-family: var(--font-mono); font-size: 0.8125rem; color: var(--muted); }
+.tools { margin-left: auto; display: flex; align-items: center; gap: 0.4rem; }
 
 main {
   display: grid;
@@ -232,10 +233,10 @@ main {
 .btn:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .btn.primary:hover { filter: brightness(1.08); }
-.btn.small { padding: 0.2rem 0.6rem; font-size: 0.8125rem; border-color: var(--rule); }
+.btn.small { padding: 0.2rem 0.5rem; font-size: 0.8125rem; border-color: var(--rule); }
 .btn kbd { font-family: var(--font-mono); font-size: 0.6875rem; opacity: 0.6; margin-left: 0.35em; }
 .raise {
-  flex: 1 1 24rem;
+  flex: 1 1 20rem;
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -244,13 +245,66 @@ main {
 .presets { display: flex; gap: 0.25rem; }
 .raise input[type='range'] { flex: 1 1 4rem; min-width: 3rem; max-width: 14rem; accent-color: var(--accent); }
 .raise input[type='number'] {
-  width: 5rem;
+  width: 4.25rem;
   padding: 0.4rem 0.5rem;
   font-family: var(--font-mono);
   background: var(--bg);
   border: 1px solid var(--rule);
   border-radius: 0.4rem;
 }
+
+.over { display: flex; gap: 0.5rem; }
+
+/* ---------- 开局设置和战绩 ---------- */
+.overlay {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: start center; /* 靠上放：加减对手时表单变高，按钮不会跟着跳 */
+  padding: 12vh 1rem 1rem;
+  background: rgb(0 0 0 / 0.45);
+  z-index: 5;
+  overflow-y: auto;
+}
+.sheet {
+  width: min(30rem, 100%);
+  padding: 1.25rem 1.5rem 1.5rem;
+  background: var(--bg);
+  border: 1px solid var(--rule);
+  border-radius: 0.9rem;
+  box-shadow: 0 1rem 3rem rgb(0 0 0 / 0.35);
+}
+.sheet h2 { margin: 0 0 0.75rem; font-family: var(--font-serif); font-size: 1.5rem; font-weight: 600; }
+.sheet fieldset { border: 0; padding: 0; margin: 0 0 1rem; }
+.sheet legend { padding: 0; margin-bottom: 0.4rem; font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); }
+.sheet .row { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1.25rem; }
+.count { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+.count output { min-width: 1.5rem; text-align: center; font-family: var(--font-mono); font-size: 1.125rem; }
+.bot-row { display: grid; grid-template-columns: 4.5rem 7.5rem 1fr; align-items: center; gap: 0.6rem; padding: 0.25rem 0; }
+.bot-row label { font-size: 0.875rem; }
+.bot-row small { color: var(--muted); font-size: 0.75rem; }
+select {
+  padding: 0.35rem 0.5rem;
+  background: var(--bg);
+  border: 1px solid var(--rule);
+  border-radius: 0.4rem;
+}
+.choices { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.choices label {
+  padding: 0.35rem 0.8rem;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+.choices input { position: absolute; opacity: 0; pointer-events: none; }
+.choices label:has(input:checked) { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+.choices label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.stats { display: grid; grid-template-columns: auto 1fr; gap: 0.3rem 1rem; margin: 0; }
+.stats dt { color: var(--muted); }
+.stats dd { margin: 0; font-variant-numeric: tabular-nums; }
+.stats .up { color: #2f8f5b; font-weight: 600; }
+.stats .down { color: var(--accent); font-weight: 600; }
 
 /* ---------- 右边：提示和本手记录 ---------- */
 .side { display: grid; gap: 1rem; padding-top: 1rem; }

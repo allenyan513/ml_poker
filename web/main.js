@@ -33,7 +33,8 @@ function call(method, ...args) {
 
 const DELAY = { think: 700, blind: 250, street: 650, refund: 450, showdown: 700, win: 650 }; // 毫秒
 let speed = 1;         // 停顿的倍数：0 = 不停
-let config = { bots: ['t'] };
+let config = null;     // 这一局的开局设置：{bots, stack, sb, bb}
+let ended = false;     // 点了“结束”：牌桌留着看，但不能再行动
 let S = null;          // 最近一次回复：座位、你的底牌、能做的动作、结果……
 let T = null;          // 现在画在桌上的牌桌（筹码、本轮投入、底池、公共牌）
 let view = {};         // 只和显示有关的东西：谁在想、谁刚说了什么、亮了什么牌
@@ -123,7 +124,8 @@ function renderBoard() {
 
 function render() {
   if (!S) return;
-  $('meta').textContent = `第 ${S.hand_no} 手 · 盲注 ${S.sb}/${S.bb}`;
+  const rivals = S.seats.slice(1).map((seat) => seat.style).join('、');
+  $('meta').textContent = `第 ${S.hand_no} 手 · 盲注 ${S.sb}/${S.bb} · 你 对 ${rivals}`;
   renderSeats();
   renderBoard();
   view.fresh = [];
@@ -175,11 +177,12 @@ function setRaise(value) {
 function hideActions() {
   $('actions').hidden = true;
   $('btn-next').hidden = true;
+  $('over').hidden = true;
   clearHint();
 }
 
 function act(action) {
-  if (!S || S.waiting !== 'you') return;
+  if (!S || ended || S.waiting !== 'you') return;
   const reply = call('act', action);
   if (!reply.ok) {
     setStatus(reply.error, true); // 引擎给的中文原因，按钮留着让你重选
@@ -199,7 +202,7 @@ $('presets').addEventListener('click', (e) => {
   if (button) setRaise(button.dataset.to);
 });
 $('btn-next').addEventListener('click', () => {
-  if (!S || S.waiting !== 'next_hand') return;
+  if (!S || ended || S.waiting !== 'next_hand') return;
   hideActions();
   show(call('next_hand'));
 });
@@ -338,19 +341,169 @@ async function show(reply) {
     setStatus(reply.game_over ? `${reply.result.text}。${reply.game_over.text}` : `${reply.result.text}。`);
     logLine(reply.result.text, 'result');
     $('btn-next').hidden = reply.waiting !== 'next_hand';
+    if (reply.game_over) {
+      // 有人输光了：这一局到此为止。先让你看一眼最后这手牌，再弹出战绩
+      logLine(reply.game_over.text, 'result');
+      $('over').hidden = false;
+      await sleep(900);
+      if (mine === playing) openSummary(reply.game_over.text, reply.stats);
+    }
   }
 }
 
+// ---- 开局、重来、结束 ----
+
 function newGame() {
+  const reply = call('new_game', config);
+  if (!reply.ok) return reply.error;
   playing += 1;
+  ended = false;
   hideActions();
   resetView();
-  show(call('new_game', config));
+  $('setup').hidden = true;
+  $('summary').hidden = true;
+  localStorage.setItem('poker.config', JSON.stringify(config));
+  show(reply);
+  return null;
 }
+
+function endGame() {
+  if (!S || ended) return;
+  playing += 1; // 还在等的停顿醒来后自己退出
+  ended = true;
+  view.acting = null;
+  hideActions();
+  render();
+  const stats = call('state').stats;
+  setStatus('这一局已经结束。');
+  $('over').hidden = false;
+  openSummary('这一局的战绩', stats);
+}
+
+const signed = (x, digits = 0) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(digits)}`;
+
+function openSummary(title, st) {
+  const cls = st.net > 0 ? 'up' : st.net < 0 ? 'down' : '';
+  const rows = [
+    ['手数', `打了 ${st.hands} 手，赢了 ${st.won} 手`],
+    ['最大底池', st.biggest],
+    ['筹码', `${st.start} → ${st.now} <span class="${cls}">${signed(st.net)}</span>`],
+    ['合大盲', `${signed(st.net_bb, 1)} 个`],
+  ];
+  // 手数太少时“每百手”没有意义，Python 那边 20 手以后才给这个数
+  if (st.bb100 !== null) rows.push(['每百手', `${signed(st.bb100)} 个大盲`]);
+  $('summary-title').textContent = title;
+  $('summary-body').innerHTML = `<dl class="stats">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
+  $('summary').hidden = false;
+  $('summary-again').focus();
+}
+
+/** 第一下只是把按钮变成“确认…？”，三秒内再点一下才真的执行：免得手滑丢掉打到一半的牌。 */
+function confirmButton(button, run) {
+  const label = button.textContent;
+  let timer = null;
+  const disarm = () => {
+    clearTimeout(timer);
+    timer = null;
+    button.textContent = label;
+  };
+  button.addEventListener('click', () => {
+    if (timer === null) {
+      button.textContent = `确认${label}？`;
+      timer = setTimeout(disarm, 3000);
+    } else {
+      disarm();
+      run();
+    }
+  });
+}
+
+confirmButton($('btn-restart'), () => { if (config) newGame(); });
+confirmButton($('btn-end'), endGame);
+$('btn-again').addEventListener('click', newGame);
+$('summary-again').addEventListener('click', newGame);
+$('btn-setup').addEventListener('click', openSetup);
+$('summary-setup').addEventListener('click', openSetup);
+$('btn-stats').addEventListener('click', () => openSummary('这一局的战绩', call('state').stats));
+$('summary-close').addEventListener('click', () => { $('summary').hidden = true; });
+
+// ---- 开局设置 ----
+
+const OPTIONS = call('options'); // 能选哪些对手、默认值是什么，都由 Python 那边说了算
+const STACKS = [50, 100, 200];   // 起始筹码：多少个大盲
+const BLINDS = [[1, 2], [5, 10], [25, 50]];
+let draft = null;                // 表单里正在改的设置：{bots, stackBB, blind}
+
+function loadConfig() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('poker.config'));
+    if (saved && Array.isArray(saved.bots)) return saved;
+  } catch { /* 存坏了就用默认值 */ }
+  return { ...OPTIONS.defaults };
+}
+
+function openSetup() {
+  const from = config || loadConfig();
+  const blind = BLINDS.findIndex(([sb, bb]) => sb === from.sb && bb === from.bb);
+  const stackBB = from.stack / from.bb;
+  draft = { bots: [...from.bots], stackBB: STACKS.includes(stackBB) ? stackBB : 100, blind: Math.max(blind, 0) };
+  $('setup-error').textContent = '';
+  $('setup-cancel').hidden = !S; // 还没开过局：只能开始，没有“取消”
+  $('summary').hidden = true;
+  renderSetup();
+  $('setup').hidden = false;
+}
+
+function renderSetup() {
+  const n = draft.bots.length;
+  if (n > 1) draft.bots = draft.bots.map((k) => (k === 'a' ? 't' : k)); // 蓝图 AI 只会单挑
+  $('bots-count').textContent = n;
+  $('bots-less').disabled = n <= 1;
+  $('bots-more').disabled = n >= OPTIONS.max_bots;
+  $('bots-note').textContent = n === 1 ? '单挑：可以选蓝图 AI' : `${n + 1} 人桌`;
+  $('bots').innerHTML = draft.bots.map((key, i) => {
+    const choices = OPTIONS.opponents.map((o) => {
+      const off = o.heads_up_only && n > 1;
+      return `<option value="${o.key}" ${o.key === key ? 'selected' : ''} ${off ? 'disabled' : ''}>${o.name}${off ? '（只能单挑）' : ''}</option>`;
+    }).join('');
+    const about = OPTIONS.opponents.find((o) => o.key === key).about;
+    return `<div class="bot-row">
+      <label for="bot-${i}">${n === 1 ? '机器人' : `机器人${i + 1}`}</label>
+      <select id="bot-${i}" data-seat="${i}">${choices}</select>
+      <small>${about}</small>
+    </div>`;
+  }).join('');
+  const [, bb] = BLINDS[draft.blind];
+  $('stack-choices').innerHTML = STACKS.map((x) => `<label><input type="radio" name="stack" value="${x}"
+    ${x === draft.stackBB ? 'checked' : ''}>${x * bb}（${x} 大盲）</label>`).join('');
+  $('blind-choices').innerHTML = BLINDS.map(([s, b], i) => `<label><input type="radio" name="blind" value="${i}"
+    ${i === draft.blind ? 'checked' : ''}>${s} / ${b}</label>`).join('');
+}
+
+$('bots-less').addEventListener('click', () => { draft.bots.pop(); renderSetup(); });
+$('bots-more').addEventListener('click', () => { draft.bots.push(draft.bots[draft.bots.length - 1]); renderSetup(); });
+$('setup-form').addEventListener('change', (e) => {
+  if (e.target.dataset.seat) draft.bots[Number(e.target.dataset.seat)] = e.target.value;
+  if (e.target.name === 'stack') draft.stackBB = Number(e.target.value);
+  if (e.target.name === 'blind') draft.blind = Number(e.target.value);
+  renderSetup();
+});
+$('setup-cancel').addEventListener('click', () => { $('setup').hidden = true; });
+$('setup-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const [sb, bb] = BLINDS[draft.blind];
+  const before = config;
+  config = { bots: draft.bots, stack: draft.stackBB * bb, sb, bb };
+  const error = newGame(); // 设置对不对由 Python 检查，不行就把原因写在表单里
+  if (error) {
+    config = before;
+    $('setup-error').textContent = error;
+  }
+});
 
 // 调试和自动检查用：在控制台里可以直接 poker.call('state')
 window.poker = { call, newGame, get state() { return S; }, set speed(v) { speed = v; } };
 
 $('loading').hidden = true;
 clearHint();
-newGame();
+openSetup();
