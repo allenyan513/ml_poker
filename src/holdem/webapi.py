@@ -4,7 +4,7 @@
     s.new_game('{"bots": ["t", "l"]}')   # 选对手、筹码、盲注，发第一手
     s.step()                              # 让下一个机器人走一步（停顿由页面自己控制）
     s.act('{"kind": "raise", "amount": 12}')
-    s.hint()                              # 轮到你时的赔率和建议
+    s.hint()                              # 轮到你时的赔率和建议；单挑时还有蓝图在这个局面的打法
     s.next_hand()
 
 规则全在 game.py，这里不做任何判断，只做三件事：
@@ -121,6 +121,7 @@ class Session:
         self.game: Game | None = None
         self.game_no = 0
         self.config: dict | None = None
+        self._advisor = None      # 给提示用的蓝图：第一次单挑要提示时才读文件，之后一直留着
 
     # ---- 页面调用的方法：进出都是 JSON 字符串 ----
 
@@ -216,7 +217,44 @@ class Session:
         out["outs"] = [{"name": name, "count": count} for name, count in tip.outs]
         out["ratio"] = tip.pot / tip.to_call if tip.to_call else None  # 赔率 几:1
         out["assume"] = "假设对手拿随机牌" if tip.n_opp == 1 else f"假设 {tip.n_opp} 个对手都拿随机牌"
+        out["blueprint"] = self._blueprint(game.view(HUMAN))
         return {"hint": out}
+
+    def _blueprint(self, view) -> dict:
+        """蓝图坐在你这个位置会怎么打：各个动作占几成。和上面的赔率一样，只用你这个座位的 View。
+
+        蓝图是按比例随机出牌的（混合策略），所以给的是一组比例，不是一个“正确答案”。
+        查不到的时候 mix 是 None，why 说原因。
+        """
+        if len(view.names) != 2:
+            return {"mix": None, "why": "table"}       # 蓝图只练过单挑
+        if self._advisor is None:
+            from .agent import BlueprintBot  # 用到才读蓝图文件
+            self._advisor = BlueprintBot.load()
+        bot = self._advisor
+        node = bot.locate(view)                         # 把这手牌的公开动作对应到蓝图的下注树上
+        if node is None:
+            return {"mix": None, "why": "off_tree"}    # 比如一条街里加注的次数超过了蓝图认识的上限
+        probs = bot.probs(view, node)
+        if not probs:
+            return {"mix": None, "why": "unseen"}      # 训练时没走到过这个局面
+        lg = view.legal
+        total = sum(probs.values())
+        merged: dict[tuple[str, int], float] = {}
+        for a, weight in probs.items():
+            act = bot.realize(a, view)                  # 蓝图的动作 -> 真牌桌上的筹码数；几个动作可能变成同一个
+            key = (act.kind, act.amount if act.kind == "raise" else 0)
+            merged[key] = merged.get(key, 0.0) + weight / total
+        mix = []
+        for (kind, to), share in sorted(merged.items(), key=lambda item: -item[1]):
+            if share < 0.005 and mix:                   # 不到 1% 的不列出来
+                continue
+            if kind == "raise":
+                label = f"全下 {to}" if to == lg.raise_max else f"{'下注' if view.current_bet == 0 else '加注到'} {to}"
+            else:
+                label = {"fold": "弃牌", "check": "过牌", "call": f"跟注 {lg.call}"}[kind]
+            mix.append({"kind": kind, "amount": to, "label": label, "share": round(share, 3)})
+        return {"mix": mix, "why": None, "name": bot.name}
 
     @_reply
     def state(self) -> dict:

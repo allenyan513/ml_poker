@@ -497,18 +497,45 @@ function showHint() {
     const groups = h.outs.map((o) => `${o.name} ${o.count} 张`).join('、');
     facts.push(['下一张', `${groups} <small>能改进，概率 ${pct(h.outs_chance)}</small>`]);
   }
+  // 单挑时蓝图 AI 在这个局面各个动作打几成：它排在最前面；按赔率算的那条建议退到第二行
+  const mix = h.blueprint && h.blueprint.mix;
+  const top = mix && mix[0];
+  const odds = `胜率 ${pct(h.equity)}${h.to_call ? `，至少要 ${pct(h.need)}` : ''}`;
   // 屏幕窄的时候提示面板在牌桌下面，操作栏里留一行最要紧的
-  $('hint-brief').innerHTML = `建议 <b>${h.advice}</b> · 胜率 ${pct(h.equity)}${h.to_call ? `，至少要 ${pct(h.need)}` : ''}`;
+  $('hint-brief').innerHTML = top ? `蓝图 <b>${top.label}</b> ${pct(top.share)} · ${odds}` : `建议 <b>${h.advice}</b> · ${odds}`;
+  let head = `<p class="advice"><b>${h.advice}</b><span>${h.reason}</span></p>`;
+  let tail = '';
+  if (top) {
+    const rows = mix.map((m) => {
+      const pick = m.kind === 'raise' ? ` data-to="${m.amount}" title="点一下把数额调到 ${m.amount}"` : '';
+      return `<div class="mix-row"${pick}><span>${m.label}</span><span class="mix-bar"><i style="width:${m.share * 100}%"></i></span><span>${pct(m.share)}</span></div>`;
+    }).join('');
+    head = `<p class="advice"><b>${top.label}</b><span>蓝图 AI 在这个局面 ${pct(top.share)} 的时候这么打</span></p>
+      <div class="mix">${rows}</div>
+      <p class="second">只看赔率的话：<b>${h.advice}</b>。${h.reason}</p>`;
+    tail = '<p class="hint-note">蓝图是自己和自己打牌练出来的，按比例随机出牌：照着比例混着打，对手才摸不准你。它只认识满池和全下两种加注。</p>';
+  } else if (h.blueprint) {
+    const why = { table: '蓝图 AI 只练过单挑，多人桌的建议是按赔率算的。',
+      off_tree: '这手牌的打法超出了蓝图 AI 练过的范围（比如一条街里加注太多次），这次的建议是按赔率算的。',
+      unseen: '蓝图 AI 训练时没走到过这个局面，这次的建议是按赔率算的。' }[h.blueprint.why];
+    tail = why ? `<p class="hint-note">${why}</p>` : '';
+  }
   const short = h.to_call > 0 && h.equity < h.need;
   const need = h.to_call ? `<div class="need" style="left:${h.need * 100}%" data-label="至少 ${pct(h.need)}"></div>` : '';
   $('hint').innerHTML = `
-    <p class="advice"><b>${h.advice}</b><span>${h.reason}</span></p>
+    ${head}
     <div class="meter" title="估算胜率 ${pct(h.equity)}">
       <div class="fill ${short ? 'short' : ''}" style="width:${h.equity * 100}%"></div>${need}
     </div>
     <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
-    <p class="hint-note">胜率是${h.assume}模拟出来的；对手下重注时，实际会比这个数低。</p>`;
+    <p class="hint-note">胜率是${h.assume}模拟出来的；对手下重注时，实际会比这个数低。</p>${tail}`;
 }
+
+// 点蓝图打法里的一行加注：把数额调过去（不替你出手）
+$('hint').addEventListener('click', (e) => {
+  const row = e.target.closest('.mix-row[data-to]');
+  if (row && S && S.waiting === 'you' && !$('raise').hidden && S.legal.raise_min < S.legal.raise_max) setRaise(row.dataset.to);
+});
 
 $('btn-hint').addEventListener('click', () => {
   hintOn = !hintOn;

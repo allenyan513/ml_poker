@@ -154,6 +154,60 @@ def test_hint_is_computed_from_the_humans_view_only(monkeypatch):
     assert asked and len(seen) == asked
 
 
+def test_heads_up_hint_carries_the_blueprints_mix_from_the_humans_view(monkeypatch):
+    # 单挑时提示里多一项：蓝图坐在你这个位置各个动作打几成。它也只能用你这个座位的 View
+    from holdem.agent import BlueprintBot
+
+    seen = []
+    real = BlueprintBot.locate
+
+    def spy(self, view):
+        seen.append(view)
+        return real(self, view)
+
+    monkeypatch.setattr(BlueprintBot, "locate", spy)
+    monkeypatch.setattr(webapi, "make_hint", lambda view, rng, iters, real=webapi.make_hint: real(view, rng, 100))
+    styles = {o["name"] for o in webapi.OPPONENTS}
+    s = Session(seed=11)
+    mixes = whys = 0
+    for r in replies(s, {"bots": ["?"], "stack": 200}, random.Random(11), hands=25):
+        if r["waiting"] != "you":
+            continue
+        before = len(seen)
+        text = s.hint()
+        assert not any(name in text for name in styles)   # 对手的风格还保密：提示里也不能说漏
+        bp = json.loads(text)["hint"]["blueprint"]
+        if s.bots[1].__class__ is not BlueprintBot:       # 对手自己就是蓝图时，它行动也会调 locate
+            assert len(seen) == before + 1
+        assert seen[-1] == s.game.view(0)
+        if bp["mix"] is None:
+            assert bp["why"] in ("off_tree", "unseen")
+            whys += 1
+            continue
+        mixes += 1
+        lg = r["legal"]
+        shares = [m["share"] for m in bp["mix"]]
+        assert shares == sorted(shares, reverse=True) and 0.97 < sum(shares) <= 1.001
+        assert len({(m["kind"], m["amount"]) for m in bp["mix"]}) == len(bp["mix"])  # 同一个动作只出现一次
+        for m in bp["mix"]:   # 每一项都是你现在真的能做的动作，数额也是合法的
+            if m["kind"] == "raise":
+                assert lg["raise_min"] <= m["amount"] <= lg["raise_max"] and str(m["amount"]) in m["label"]
+            else:
+                assert m["amount"] == 0 and (lg[m["kind"]] if m["kind"] != "call" else lg["call"] > 0)
+    assert mixes > 20 and mixes > whys
+
+
+def test_multiway_hint_has_no_blueprint_and_does_not_load_it(monkeypatch):
+    monkeypatch.setattr(webapi, "make_hint", lambda view, rng, iters, real=webapi.make_hint: real(view, rng, 100))
+    s = Session(seed=2)
+    asked = 0
+    for r in replies(s, {"bots": ["t", "l"]}, random.Random(2), hands=4):
+        if r["waiting"] == "you":
+            assert json.loads(s.hint())["hint"]["blueprint"] == {"mix": None, "why": "table"}
+            asked += 1
+    assert asked and s._advisor is None   # 蓝图只练过单挑：多人桌连文件都不读
+
+
 def test_bad_requests_are_refused_and_change_nothing():
     s = Session(seed=1)
     assert json.loads(s.step()) == {"ok": False, "error": "还没有开局"}

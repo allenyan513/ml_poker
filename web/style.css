@@ -378,6 +378,17 @@ select {
 .advice { margin: 0 0 0.6rem; }
 .advice b { font-family: var(--font-serif); font-size: 1.375rem; color: var(--accent); margin-right: 0.4em; }
 .advice span { font-size: 0.875rem; color: var(--ink-2); }
+/* 蓝图在这个局面的打法：每个动作一行，条的长度是它打几成 */
+.mix { display: grid; gap: 0.3rem; margin: 0 0 0.7rem; }
+.mix-row { display: grid; grid-template-columns: 5.6rem minmax(0, 1fr) 2.4rem; align-items: center; gap: 0.5rem; font-size: 0.875rem; }
+.mix-row > :last-child { text-align: right; font-family: var(--font-mono); font-size: 0.8125rem; color: var(--ink-2); }
+.mix-row[data-to] { cursor: pointer; }
+.mix-row[data-to]:hover > :first-child { color: var(--accent); }
+.mix-bar { height: 0.5rem; border-radius: 999px; background: var(--rule); overflow: hidden; }
+.mix-bar i { display: block; height: 100%; border-radius: 999px; background: var(--ink-2); }
+.mix-row:first-child .mix-bar i { background: var(--accent); }
+.second { margin: 0 0 0.2rem; font-size: 0.8125rem; color: var(--muted); }
+.second b { color: var(--ink-2); font-weight: 600; }
 /* 胜率条：填到估算胜率，竖线标出“至少要多少才不亏” */
 .meter { position: relative; height: 0.6rem; border-radius: 999px; background: var(--rule); margin: 1.1rem 0 0.9rem; }
 .meter .fill { height: 100%; border-radius: 999px; background: #2f8f5b; }
