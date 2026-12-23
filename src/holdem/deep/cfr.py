@@ -25,6 +25,7 @@
     uv run --group ml deep leduc                # 看学到了什么，和表格版对照
     uv run --group ml deep pushfold --train     # 第 3 步：全下或弃牌，网络直接看两张真牌（见 pushfold.py）
     uv run --group ml deep holdem --speed       # 第 4 步：德州的决策点怎么交给网络、速度（见 hunl.py）
+    uv run --group ml deep train 16             # 第 5 步：在德州上正式训练 16 分钟（见 train.py）
 """
 
 from __future__ import annotations
@@ -106,6 +107,17 @@ class Memory:
         self.y[i, slots] = values
         self.legal[i, slots] = 1.0
         self.t[i] = t
+
+    def state(self) -> dict:
+        """存盘用：只存装了东西的那一段。"""
+        n = self.size
+        return {"x": self.x[:n].copy(), "y": self.y[:n].copy(), "legal": self.legal[:n].copy(),
+                "t": self.t[:n].copy(), "seen": self.seen}
+
+    def restore(self, state: dict) -> None:
+        n = self.size = len(state["t"])
+        self.x[:n], self.y[:n], self.legal[:n], self.t[:n] = state["x"], state["y"], state["legal"], state["t"]
+        self.seen = state["seen"]
 
 
 def network(inputs: int, outputs: int, width: int = 64) -> nn.Module:
@@ -202,6 +214,27 @@ class DeepCFR:
             self.clock[0] += walked - started
             self.clock[1] += time.perf_counter() - walked
         self.iterations = t
+
+    def state(self) -> dict:
+        """训练现场：三个样本池、两个遗憾网络、随机数的状态。存下来以后能原样接着练（见 restore）。"""
+        return {"iterations": self.iterations, "nodes": self.nodes, "clock": list(self.clock),
+                "regrets": [m.state() for m in self.regrets], "played": self.played.state(),
+                "nets": [None if net is None else net.state_dict() for net in self.nets],
+                "rng": self.rng.getstate(), "generator": self.generator.get_state(), "torch": torch.get_rng_state()}
+
+    def restore(self, state: dict) -> None:
+        self.iterations, self.nodes, self.clock = state["iterations"], state["nodes"], list(state["clock"])
+        for memory, saved in zip((*self.regrets, self.played), (*state["regrets"], state["played"])):
+            memory.restore(saved)
+        for p, weights in enumerate(state["nets"]):
+            self.nets[p] = None
+            if weights is not None:
+                self.nets[p] = self._blank().eval()
+                self.nets[p].load_state_dict(weights)
+        self.rng.setstate(state["rng"])
+        self.generator.set_state(state["generator"])
+        torch.set_rng_state(state["torch"])
+        self._now = {}
 
     def _blank(self):
         """一个全新的网络。编码器可以自带网络（比如把牌变成向量的那种）；没有就用普通的两层网络。"""
@@ -315,12 +348,12 @@ class DeepCFR:
             out = net(torch.from_numpy(np.stack(rows))).tolist()
         return [match([row[i] for i in where]) for row, where in zip(out, slots)]
 
-    def average_net(self, steps: int | None = None):
+    def average_net(self, steps: int | None = None, batch: int | None = None):
         """所有轮次的平均打法，以网络的形式：训练打法网络去拟合打法样本池。
 
-        只在最后训练一次，所以练得久一点（默认是遗憾网络的 10 倍步数）。
+        只在最后训练一次，所以练得久一点（默认是遗憾网络的 10 倍步数）；batch 是每一步看几个例子。
         """
-        self.policy = fit(self._blank(), self.played, steps or 10 * self.steps, self.batch, self.lr,
+        self.policy = fit(self._blank(), self.played, steps or 10 * self.steps, batch or self.batch, self.lr,
                           self.generator, strategy=True)
         return self.policy
 
@@ -449,10 +482,14 @@ def main(argv=None, out=None) -> None:
     if argv[:1] == ["holdem"]:    # 第 4 步：德州的决策点怎么交给网络、速度
         from . import hunl
         return hunl.main(argv[1:], out)
+    if argv[:1] == ["train"]:     # 第 5 步：在德州上正式训练，存模型、画曲线
+        from . import train as formal
+        return formal.main(argv[1:], out)
     out = out or sys.stdout
     parser = argparse.ArgumentParser(prog="deep", description="Deep CFR 的最小版：在小游戏上用神经网络代替遗憾表。"
-                                     "另有 deep pushfold（全下或弃牌，网络直接看两张真牌）和 deep holdem"
-                                     "（德州的决策点怎么交给网络、速度），各有自己的 --help")
+                                     "另有 deep pushfold（全下或弃牌，网络直接看两张真牌）、deep holdem"
+                                     "（德州的决策点怎么交给网络、速度）和 deep train（在德州上正式训练），"
+                                     "各有自己的 --help")
     parser.add_argument("game", nargs="?", default="kuhn", choices=("kuhn", "leduc"))
     parser.add_argument("--train", nargs="?", const=0, type=int, metavar="轮数", help="训练并存下策略")
     parser.add_argument("--traversals", type=int, metavar="次数", help="每一轮每个玩家抽样走几次")
