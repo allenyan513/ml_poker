@@ -5,7 +5,7 @@ from holdem.cli import main
 
 
 def run(lines, *argv):
-    """用写好的输入跑一遍命令行；输入用完相当于按了 Ctrl-D。"""
+    """Run the command line once with scripted input; running out of input is like pressing Ctrl-D."""
     feed = iter(lines)
 
     def fake_input(prompt=""):
@@ -23,11 +23,11 @@ def run(lines, *argv):
 
 
 def test_full_session(tmp_path):
-    lines = ["2", "tl"] + ["c", ""] * 200      # 一路过牌 / 跟注，打到有人输光或输入用完
+    lines = ["2", "tl"] + ["c", ""] * 200      # check / call all the way, until someone busts or the input runs out
     text = run(lines, "--seed", "1", "--log-dir", str(tmp_path))
-    assert "新的一局：你 对 机器人1（紧凶）、机器人2（松凶）" in text
-    assert "提示" in text and "估算胜率" in text and "建议" in text
-    assert "这一局的战绩" in text and text.rstrip().endswith("再见。")
+    assert "New game: You vs Bot 1 (Tight-aggressive), Bot 2 (Loose-aggressive)" in text
+    assert "Hint" in text and "Estimated equity" in text and "Advice" in text
+    assert "This game's results" in text and text.rstrip().endswith("Goodbye.")
     assert "Traceback" not in text
     files = list(tmp_path.glob("*.jsonl"))
     assert len(files) == 1
@@ -38,23 +38,23 @@ def test_full_session(tmp_path):
 
 
 def test_bad_input_never_crashes(tmp_path):
-    junk = ["abc", "9", "tt"]                   # 开局设置里乱输
+    junk = ["abc", "9", "tt"]                   # garbage typed during game setup
     setup = ["1", "c"]
     play = ["", "x", "r", "r 0", "r 99999", "-5", "raise", "?", "t", "t", "f f", "h", "p", "a", "c", ""]
     text = run(junk + setup + play * 6, "--seed", "2", "--no-log", "--log-dir", str(tmp_path))
-    assert "请输入 1 到 5 之间的数字" in text
-    assert "没看懂" in text and "加注要带数额" in text
-    assert "加注太小" in text and "筹码不够" in text
+    assert "Please enter a number from 1 to 5" in text
+    assert "Didn't understand" in text and "A raise needs an amount" in text
+    assert "Raise too small" in text and "Not enough chips" in text
     assert "Traceback" not in text
-    assert not list(tmp_path.iterdir())         # --no-log 不写文件
+    assert not list(tmp_path.iterdir())         # --no-log writes no file
 
 
 def test_quit_restart_and_flags(tmp_path):
     text = run(["c", "n", "y", "q"], "--bots", "c", "--seed", "3", "--no-hint", "--log-dir", str(tmp_path))
-    assert text.count("新的一局") >= 1 and "再见。" in text
-    assert "估算胜率" not in text               # --no-hint
+    assert text.count("New game") >= 1 and "Goodbye." in text
+    assert "Estimated equity" not in text       # --no-hint
     text = run(["n", "y", "f", "q"], "--bots", "t", "--seed", "4", "--log-dir", str(tmp_path))
-    assert text.count("新的一局") == 2          # 牌局中 n + y 重来
+    assert text.count("New game") == 2          # n + y during a hand starts over
 
 
 def test_same_seed_same_cards(tmp_path):
@@ -65,15 +65,15 @@ def test_same_seed_same_cards(tmp_path):
 
 def test_blueprint_ai_as_opponent(tmp_path):
     text = run(["c", ""] * 40, "--bots", "a", "--seed", "6", "--fast", "--log-dir", str(tmp_path))
-    assert "新的一局：你 对 机器人（蓝图 AI）" in text and "机器人·蓝图 AI" in text
-    assert "Traceback" not in text and "这一局的战绩" in text
+    assert "New game: You vs Bot (Blueprint AI)" in text and "Bot · Blueprint AI" in text
+    assert "Traceback" not in text and "This game's results" in text
     records = [json.loads(line) for line in next(tmp_path.glob("*.jsonl")).read_text(encoding="utf-8").splitlines()]
     assert records[0]["players"] == ["human", "a"] and all(sum(r["deltas"]) == 0 for r in records)
-    text = run(["2", "ta", "a", "tt", "q"], "--no-log")                 # 蓝图 AI 只会单挑：两个机器人时不能选
-    assert text.count("a（蓝图 AI）只能单独一个") == 2
+    text = run(["2", "ta", "a", "tt", "q"], "--no-log")                 # Blueprint AI only plays heads-up: it cannot be chosen with two bots
+    assert text.count("a (Blueprint AI) must be on its own") == 2
     for bad in ("ta", "aa"):
         try:
             run([], "--bots", bad)
         except SystemExit:
             continue
-        raise AssertionError(f"--bots {bad} 应该被拒绝")
+        raise AssertionError(f"--bots {bad} should have been rejected")

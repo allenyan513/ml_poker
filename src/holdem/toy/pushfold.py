@@ -1,17 +1,21 @@
-"""全下或弃牌：第一个用真牌的德州问题。
+"""Push/fold: the first hold'em problem that uses real cards.
 
-单挑，两人各有 stack 个大盲（含盲注）。小盲先放 0.5，大盲放 1。
-- 小盲先行动，只有两个选择：全下，或者弃牌（输掉 0.5）。
-- 小盲全下后，大盲只有两个选择：跟注（两人把牌摊开，发完五张公共牌比大小），或者弃牌（输掉 1）。
+Heads-up, each player has stack big blinds (blinds included). The small blind posts 0.5, the big blind 1.
+- The small blind acts first and has two choices: go all-in, or fold (losing 0.5).
+- After an all-in the big blind has two choices: call (both hands are shown and the five board cards
+  decide the winner), or fold (losing 1).
 
-筹码很短时（十几个大盲以内）真实的单挑德州差不多就是这么打的，而且它小到能精确求解，
-公开资料里有现成的答案表可以对照。
+With very short stacks (up to ten-odd big blinds) real heads-up hold'em is played pretty much like this,
+and the game is small enough to solve exactly; published answer tables exist to compare against.
 
-牌用 169 类起手牌（见 preflop.py）。状态 = (小盲的牌, 大盲的牌, 动作串)，动作：p 全下、c 跟注、f 弃牌。
-发牌一步到位：28561 种“小盲拿哪类、大盲拿哪类”，概率按具体有多少种发法算。
-跟注后的输赢不再一张张发公共牌，直接用胜率表折算：平均赢 stack × (2 × 胜率 − 1)。
+Cards are the 169 starting-hand classes (see preflop.py). State = (small blind's hand, big blind's hand,
+action string); actions: p all-in, c call, f fold.
+Dealing is one step: 28561 combinations of "which class the small blind holds, which the big blind holds",
+with probabilities from the number of concrete deals.
+After a call no board cards are dealt one by one; the result comes straight from the equity table:
+average win = stack × (2 × equity − 1).
 
-同样按 base.py 的接口写，CFR、抽样 CFR、可剥削度都直接能用。
+Written to the same base.py interface, so CFR, sampled CFR and exploitability all work as they are.
 """
 
 from __future__ import annotations
@@ -22,14 +26,14 @@ from itertools import accumulate
 from ..preflop import CLASSES, INDEX, load
 from .base import CHANCE, Strategy, infosets
 
-ACTION_NAMES = {"p": "全下", "c": "跟注", "f": "弃牌"}
+ACTION_NAMES = {"p": "all-in", "c": "call", "f": "fold"}
 _OVER = {"f", "pf", "pc"}
-_ALL_DEALS = 1326 * 1225  # 小盲 1326 种两张牌 × 大盲从剩下 50 张里取 2 张
+_ALL_DEALS = 1326 * 1225  # 1326 two-card hands for the small blind × 2 of the remaining 50 cards for the big blind
 
 
 class PushFold:
     name = "pushfold"
-    title = "全下或弃牌"
+    title = "Push/fold"
     action_names = ACTION_NAMES
     default_iterations = 300
     default_iterations_mccfr = 5_000_000
@@ -40,8 +44,8 @@ class PushFold:
         self._deals = [((i, j), counts[i][j] / _ALL_DEALS) for i in range(169) for j in range(169)]
         self._outcomes = [d for d, _ in self._deals]
         self._cumulative = list(accumulate(p for _, p in self._deals))
-        self.title = f"全下或弃牌（每人 {stack:g} 个大盲）"
-        self.value_note = "输赢的单位是大盲；小盲先手"
+        self.title = f"Push/fold ({stack:g} bb each)"
+        self.value_note = "results are in big blinds; the small blind is the first player"
 
     def root(self):
         return (-1, -1, "")
@@ -52,13 +56,13 @@ class PushFold:
     def player(self, s) -> int:
         if s[0] < 0:
             return CHANCE
-        return len(s[2])  # 小盲（0）先行动，大盲（1）后行动
+        return len(s[2])  # the small blind (0) acts first, the big blind (1) second
 
     def chance(self, s):
         return self._deals
 
     def draw(self, s, rng: random.Random):
-        """抽一种发法。28561 种里按概率抽，用二分查找，不用从头数。"""
+        """Sample one deal. Picked by probability from the 28561, with a binary search instead of counting from the start."""
         return rng.choices(self._outcomes, cum_weights=self._cumulative)[0]
 
     def actions(self, s) -> tuple[str, ...]:
@@ -72,17 +76,17 @@ class PushFold:
     def payoff(self, s) -> tuple[float, float]:
         i, j, h = s
         if h == "f":
-            return (-0.5, 0.5)   # 小盲弃牌，输掉小盲
+            return (-0.5, 0.5)   # small blind folds and loses the small blind
         if h == "pf":
-            return (1.0, -1.0)   # 大盲弃牌，输掉大盲
-        won = self.stack * (2 * self.equity[i][j] - 1)  # 摊牌：按胜率折算的平均输赢
+            return (1.0, -1.0)   # big blind folds and loses the big blind
+        won = self.stack * (2 * self.equity[i][j] - 1)  # showdown: the average result worked out from equity
         return (won, -won)
 
     def infoset(self, s) -> str:
-        """当前玩家看得到的：自己是哪类牌，和之前的动作。'AKs:' 是小盲，'AKs:p' 是大盲面对全下。"""
+        """What the current player can see: their hand class and the actions so far. 'AKs:' is the small blind, 'AKs:p' the big blind facing an all-in."""
         return f"{CLASSES[s[len(s[2])]]}:{s[2]}"
 
-    # ---- 给人看的 ----
+    # ---- for human readers ----
 
     def hand(self, s, player: int) -> str:
         return CLASSES[s[player]]
@@ -93,7 +97,7 @@ class PushFold:
 
     def describe(self, key: str) -> str:
         name, h = key.split(":")
-        return f"大盲拿 {name}：小盲全下了" if h else f"小盲拿 {name}：先行动"
+        return f"Big blind holds {name}: small blind went all-in" if h else f"Small blind holds {name}: first to act"
 
     def examples(self) -> dict[str, tuple[str, Strategy]]:
         sets = infosets(self)
@@ -106,14 +110,14 @@ class PushFold:
             return out
 
         return {
-            "random": ("乱打：每个动作一半一半", {k: {a: 0.5 for a in acts} for k, (_, acts) in sets.items()}),
-            "maniac": ("疯子：什么牌都全下、都跟注", fixed("pc")),
-            "rock": ("胆小鬼：什么牌都弃", fixed("f")),
+            "random": ("Random: every action half the time", {k: {a: 0.5 for a in acts} for k, (_, acts) in sets.items()}),
+            "maniac": ("Maniac: goes all-in and calls with any hand", fixed("pc")),
+            "rock": ("Rock: folds every hand", fixed("f")),
         }
 
 
 def grid(strategy: Strategy, suffix: str, action: str) -> list[list[float]]:
-    """把策略排成 13×13：行、列都是 A 到 2。对角线是对子，右上是同花，左下是不同花。"""
+    """Lay the strategy out as 13×13: rows and columns both run A to 2. Pairs on the diagonal, suited top right, offsuit bottom left."""
     ranks = "AKQJT98765432"
     out = []
     for r, a in enumerate(ranks):
@@ -126,23 +130,24 @@ def grid(strategy: Strategy, suffix: str, action: str) -> list[list[float]]:
 
 
 def share(strategy: Strategy, suffix: str, action: str) -> float:
-    """这个动作占所有起手牌的百分之多少（按每类有几种具体的牌加权：对子 6，同花 4，不同花 12）。"""
+    """The share of all starting hands that take this action (weighted by concrete hands per class: pair 6, suited 4, offsuit 12)."""
     weight = {name: 6 if len(name) == 2 else 4 if name.endswith("s") else 12 for name in CLASSES}
     return sum(weight[n] * strategy[f"{n}:{suffix}"][action] for n in CLASSES) / 1326
 
 
-# ---- 公开的答案：拿来对照，不参与训练 ----
-# 来源：pokerstrategy.com “Nash Ranges for the Push-or-Fold Play”（无前注的表，数据出自 holdemresources.net 的计算器）。
-# 筹码按放盲注之前算，和这里的 stack 一致。原文注明不同程序之间会有 0.5% 左右的出入。
+# ---- Published answers: for comparison only, not used in training ----
+# Source: pokerstrategy.com "Nash Ranges for the Push-or-Fold Play" (the no-ante table, data from the holdemresources.net calculator).
+# Stacks are counted before posting blinds, same as stack here. The source notes that programs differ by about 0.5%.
 
-# 每人有几个大盲 -> (小盲全下的牌占百分之几, 大盲跟注的牌占百分之几)
+# big blinds each -> (% of hands the small blind pushes, % of hands the big blind calls)
 PUBLIC_SHARE = {
     1: (100.0, 100.0), 2: (94.6, 96.4), 3: (84.6, 96.4), 4: (78.3, 82.2), 5: (74.1, 68.6),
     6: (70.1, 59.6), 7: (66.2, 50.8), 8: (62.6, 48.4), 9: (58.7, 42.7), 10: (56.6, 38.5),
     11: (54.4, 36.3), 12: (51.4, 33.0), 13: (49.0, 31.8), 14: (49.0, 30.0), 15: (45.7, 28.4),
     16: (43.3, 27.1), 17: (43.3, 25.0), 18: (42.1, 23.8), 19: (40.9, 22.6), 20: (40.9, 21.7),
 }
-# 每人有几个大盲 -> (小盲全下哪些牌, 大盲跟注哪些牌)，扑克里通用的写法：22+ 是所有对子，Kx+ 是带 K 或更大的任何牌
+# big blinds each -> (hands the small blind pushes, hands the big blind calls), in standard poker notation:
+# 22+ is every pair, Kx+ is any hand with a K or higher
 PUBLIC_RANGE = {
     5: ("22+, Jx+, T2s+, T5o+, 93s+, 96o+, 84s+, 86o+, 74s+, 76o, 64s+, 53s+",
         "22+, Qx+, J2s+, J3o+, T2s+, T6o+, 94s+, 96o+, 85s+, 87o, 75s+, 65s"),
@@ -156,7 +161,7 @@ PUBLIC_RANGE = {
 
 
 def parse_range(text: str) -> set[str]:
-    """把 '22+, Kx+, Q7o+, T9s' 这种写法展开成一组起手牌的名字。"""
+    """Expand notation like '22+, Kx+, Q7o+, T9s' into a set of starting-hand names."""
     ranks = "23456789TJQKA"
     out: set[str] = set()
     for part in text.split(","):
@@ -164,13 +169,13 @@ def parse_range(text: str) -> set[str]:
         plus = part.endswith("+")
         core = part.rstrip("+")
         hi = ranks.index(core[0])
-        if core[1] == "x":  # Kx+：大牌是 K（带 + 时还包括更大的）的所有非对子
+        if core[1] == "x":  # Kx+: every non-pair whose high card is K (with +, higher ones too)
             for h in range(hi, 13 if plus else hi + 1):
                 for lo in range(h):
                     out |= {ranks[h] + ranks[lo] + "s", ranks[h] + ranks[lo] + "o"}
-        elif core[0] == core[1]:  # 22+：这个对子（带 + 时还包括更大的）
+        elif core[0] == core[1]:  # 22+: this pair (with +, higher ones too)
             out |= {ranks[r] * 2 for r in range(hi, 13 if plus else hi + 1)}
-        else:  # Q7o+：大牌不变，小牌从 7 往上
+        else:  # Q7o+: same high card, low card from 7 upward
             lo = ranks.index(core[1])
             out |= {core[0] + ranks[k] + core[2] for k in range(lo, hi if plus else lo + 1)}
     return out

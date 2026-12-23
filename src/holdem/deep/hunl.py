@@ -1,31 +1,31 @@
-"""第四阶段第 4 步：把德州的一个决策点变成网络看得懂的一行数，并量一量训练会有多快。
+"""Phase 4, step 4: turn one hold'em infoset into a row of numbers the network can read, and measure how fast training will be.
 
-游戏还是 hunl.py 的缩小版单挑德州（真的牌、几种固定的下注尺寸），只是决策点里的牌不再分档：
-看得到的每一张牌原样写进去，比如 "AsKd7h6h2c:pc/xh" = 手里 A♠K♦，翻牌 7♥6♥2♣，
-翻前小盲加注满池、大盲跟注，翻牌大盲过牌、小盲下注半池，现在轮到大盲。
+The game is still the scaled-down heads-up hold'em of hunl.py (real cards, a few fixed bet sizes), but cards in the infoset are no longer bucketed:
+every visible card is written in as is, e.g. "AsKd7h6h2c:pc/xh" = holding A♠K♦, flop 7♥6♥2♣,
+preflop the small blind raised pot and the big blind called, on the flop the big blind checked and the small blind bet half pot, and now the big blind is to act.
 
-这样的决策点多到天文数字（hp/3 约 10 的 15 次方个），没有哪张表装得下，只能交给网络。一行数分两段：
+There is an astronomical number of such infosets (about 10^15 for hp/3); no table can hold them, so they go to a network. The row has two parts:
 
-    牌     7 个编号：2 张底牌 + 5 个公共牌的位置，没发的填 52（第 1 步的格式）。
-           编号怎么变成向量由网络管：每张牌 = 这张牌的向量 + 点数的向量 + 花色的向量，
-           底牌、翻牌、转牌、河牌各自加起来。第 3 步那种“两两比一比”在这里试过，没有用（数字见 README）。
-    下注   动作串按位置拆成 0/1（第 2 步的办法：第几条街的第几个动作是什么），不丢信息；
-           再加几个现成的数：在第几条街、坐哪个位置、底池多大、跟注要付底池的几分之几、手里还剩多少。
+    Cards  7 ids: 2 hole cards + 5 board positions, 52 for cards not dealt yet (the step 1 format).
+           Turning ids into vectors is the network's job: each card = the card's vector + its rank's vector + its suit's vector,
+           summed separately for hole cards, flop, turn and river. Step 3's "compare every pair" was tried here and did not help (numbers in the README).
+    Bets   the action string split by position into 0/1 (step 2's method: which action is the n-th on which street), losing nothing;
+           plus a few ready-made numbers: which street, which seat, pot size, what fraction of the pot a call costs, how much stack is left.
 
-这一步量出来的两件事（数字见 README）：
+Two things this step measured (numbers in the README):
 
-1. 网络问一次约几十微秒，是查表的几十倍，一次抽样要问几十次。办法是攒着问（DeepCFR 的 batched=True）：
-   很多次抽样一起往下走，每一层把要问的决策点攒成一批，一次问完。
-2. Deep CFR 每一轮都从头训练遗憾网络，而“看懂 7 张牌”本身就要练很久，从又少又吵的遗憾样本里学更慢。
-   办法是先教会看牌（train_reader）：用第 1 步的考题（看牌猜牌力）把网络看牌的那半截练好、存下来，
-   以后每一轮的新网络直接用这半截（冻住不动），只从头学“看懂了牌以后怎么打”。
+1. Asking the network takes tens of microseconds, dozens of times a table lookup, and one traversal asks dozens of times. The fix is batching (DeepCFR's batched=True):
+   many traversals go down together, each level gathers the infosets to ask about into one batch and asks once.
+2. Deep CFR trains the regret network from scratch every iteration, and "reading 7 cards" alone takes long to learn, longer still from few, noisy regret samples.
+   The fix is to teach card reading first (train_reader): train the card-reading half of the network on step 1's quiz (guess hand strength from the cards), save it,
+   and let every iteration's new network use that half as is (frozen), learning from scratch only "how to play once the cards are understood".
 
-    uv run --group ml deep holdem                         # 一个决策点怎么变成一行数；网络多大
+    uv run --group ml deep holdem                         # how one infoset becomes a row of numbers; how big the network is
     uv run --group ml deep holdem --spot "As Kd" "7h 6h 2c" pc/xp
-    uv run --group ml deep holdem --reader                # 先教会看牌（约 20 秒），存到 data/models/reader.pt
-    uv run --group ml deep holdem --speed                 # 抽样、训练各要多久；一个个问和攒着问差多少
-    uv run --group ml deep holdem --try 30                # 小规模试训练 30 轮，和乱打、和表格 AI 各打一万手
-    uv run --group ml deep holdem --try 30 --scratch      # 对照：不用先练好的看牌部分，全部从头学
+    uv run --group ml deep holdem --reader                # teach card reading first (about 20 s), saved to data/models/reader.pt
+    uv run --group ml deep holdem --speed                 # how long sampling and training take; one-at-a-time vs batched asking
+    uv run --group ml deep holdem --try 30                # a small 30-iteration trial run, then 10,000 hands each vs random play and the tabular AI
+    uv run --group ml deep holdem --try 30 --scratch      # for comparison: no pre-trained card reader, learn everything from scratch
 """
 
 from __future__ import annotations
@@ -43,13 +43,13 @@ from ..cards import card, code, pretty
 from ..hunl import SHOWN, HeadsUp, describe_rules
 from ..preflop import INDEX, hand_class
 
-NONE = 52            # “这张牌还没发”
-CARD_SLOTS = 7       # 2 张底牌 + 5 张公共牌
+NONE = 52            # "this card has not been dealt yet"
+CARD_SLOTS = 7       # 2 hole cards + 5 board cards
 _CODE = {code(c): c for c in range(52)}
 
 
 def raw_cards(hole, board) -> str:
-    """不分档：看得到的每一张牌都写进决策点。底牌大的在前，公共牌按发出来的顺序。"""
+    """No buckets: every visible card goes into the infoset. Higher hole card first, board cards in the order dealt."""
     a, b = hole
     if a < b:
         a, b = b, a
@@ -58,27 +58,27 @@ def raw_cards(hole, board) -> str:
 
 def raw_game(rules: Rules = Rules()) -> HeadsUp:
     game = HeadsUp(rules, cards=raw_cards)
-    game.title += "，牌不分档"
+    game.title += ", cards not bucketed"
     return game
 
 
 class StateEncoder:
-    """决策点 "AsKd7h6h2c:pc/xh" -> 一行数：7 个牌的编号，后面是下注的那一段。
+    """Infoset "AsKd7h6h2c:pc/xh" -> a row of numbers: 7 card ids, then the betting part.
 
-    接口和前两步的编码器一样（encode / width / actions / network）。下注那一段只和动作串有关，
-    同一个动作串会被走到很多次（牌不同而已），所以算一次就记下来。
+    Same interface as the encoders of the previous two steps (encode / width / actions / network). The betting part
+    depends only on the action string, and the same string is reached many times (with different cards), so it is computed once and remembered.
     """
 
     def __init__(self, rules: Rules = Rules(), width: int = 128, dim: int = 32, reader: dict | None = None):
-        if reader:                                                  # 先练好的看牌部分：网络的大小跟着它走
+        if reader:                                                  # pre-trained card reader: the network's size follows it
             width, dim = reader["width"], reader["dim"]
         self.reader = reader
         self.rules = rules
         self.tree = Tree(rules)
-        self.actions = ("f", "x", "c", *rules.sizes, "a")          # 网络输出的每一格是哪个动作
-        self.letters = {a: i for i, a in enumerate(self.actions[1:])}   # 动作串里会出现的字母（弃牌之后就没有决策点了）
-        self.per_street = rules.cap + 2                             # 一条街里，轮到谁做决定之前最多已经有几个动作
-        self.numbers = 8                                            # 4 格“第几条街” + 位置 + 底池 + 跟注的代价 + 剩余筹码
+        self.actions = ("f", "x", "c", *rules.sizes, "a")          # which action each network output cell is
+        self.letters = {a: i for i, a in enumerate(self.actions[1:])}   # letters that can appear in an action string (no infoset after a fold)
+        self.per_street = rules.cap + 2                             # most actions on one street before someone has to decide
+        self.numbers = 8                                            # 4 cells for "which street" + seat + pot + cost to call + remaining stack
         self.bets = 4 * self.per_street * len(self.letters) + self.numbers
         self.width = CARD_SLOTS + self.bets
         self.hidden, self.dim = width, dim
@@ -90,7 +90,7 @@ class StateEncoder:
             part = self._bets[history] = np.zeros(self.bets, dtype=np.float32)
             block = len(self.letters)
             for street, done in enumerate(history.split("/")):
-                for i, a in enumerate(done):                        # 第 street 条街的第 i 个动作是 a
+                for i, a in enumerate(done):                        # action i on street number street is a
                     part[(street * self.per_street + i) * block + self.letters[a]] = 1.0
             node = self.tree.at(history)
             st, stack = node.state, self.rules.stack
@@ -98,10 +98,10 @@ class StateEncoder:
             owe, pot = theirs - mine, st[1] + st[2]
             tail = part[-self.numbers:]
             tail[node.street] = 1.0
-            tail[4] = float(node.player)                            # 0 小盲（翻牌后后说话），1 大盲
-            tail[5] = math.log(pot / self.rules.bb) / math.log(2 * stack / self.rules.bb)   # 底池，取对数压到 0～1
-            tail[6] = owe / (pot + owe)                             # 跟注要付的钱占跟完以后底池的几分之几（底池赔率）
-            tail[7] = (stack - mine) / stack                        # 手里还剩多少
+            tail[4] = float(node.player)                            # 0 small blind (acts last postflop), 1 big blind
+            tail[5] = math.log(pot / self.rules.bb) / math.log(2 * stack / self.rules.bb)   # pot, log-scaled into 0-1
+            tail[6] = owe / (pot + owe)                             # the call as a fraction of the pot after calling (pot odds)
+            tail[7] = (stack - mine) / stack                        # how much stack is left
         return part
 
     def encode(self, key: str) -> np.ndarray:
@@ -117,41 +117,41 @@ class StateEncoder:
         return HoldemNet(outputs, self.bets, self.hidden, self.dim, self.reader)
 
     def describe(self, key: str) -> list[str]:
-        """给人看：这一行数的每一段是什么。"""
+        """For people: what each part of this row of numbers is."""
         row = self.encode(key)
         seen, _, history = key.partition(":")
         node = self.tree.at(history)
         block, tail = len(self.letters), row[-self.numbers:]
         ids = [int(v) for v in row[:CARD_SLOTS]]
-        lines = [f"牌（7 个编号，52 = 还没发）：{ids}",
-                 "  也就是 " + " ".join(pretty(c) if c != NONE else "--" for c in ids)]
+        lines = [f"Cards (7 ids, 52 = not dealt yet): {ids}",
+                 "  that is " + " ".join(pretty(c) if c != NONE else "--" for c in ids)]
         letters = "".join(self.letters)
-        lines.append(f"下注过程（4 条街 × 每条街 {self.per_street} 个位置 × {block} 种动作 {letters} = "
-                     f"{4 * self.per_street * block} 格 0/1），写成 1 的格子：")
+        lines.append(f"Betting (4 streets × {self.per_street} positions per street × {block} actions {letters} = "
+                     f"{4 * self.per_street * block} 0/1 cells), cells set to 1:")
         for street, done in enumerate(history.split("/")):
-            marks = "，".join(f"第 {i + 1} 个动作是 {a}（{ACTION_NAMES[a]}）" for i, a in enumerate(done)) or "还没有动作"
-            lines.append(f"  {STREET_NAMES[street]}：{marks}")
+            marks = ", ".join(f"action {i + 1} is {a} ({ACTION_NAMES[a]})" for i, a in enumerate(done)) or "no actions yet"
+            lines.append(f"  {STREET_NAMES[street]}: {marks}")
         pot = node.put[0] + node.put[1]
-        lines.append(f"现成的数（{self.numbers} 个）：")
-        lines.append(f"  第几条街 {[int(v) for v in tail[:4]]}（{STREET_NAMES[node.street]}），"
-                     f"位置 {int(tail[4])}（{'大盲' if node.player else '小盲'}）")
-        lines.append(f"  底池 {tail[5]:.3f}（{pot / self.rules.bb:g} 个大盲，取对数），"
-                     f"跟注的代价 {tail[6]:.3f}，剩余筹码 {tail[7]:.3f}")
-        lines.append(f"合计 {self.width} 个数。网络的输出是 {len(self.actions)} 个数，每个动作一个："
-                     f"{' '.join(self.actions)}；这里能做的是 {' '.join(self.tree.expand(node).actions)}。")
+        lines.append(f"Ready-made numbers ({self.numbers}):")
+        lines.append(f"  street {[int(v) for v in tail[:4]]} ({STREET_NAMES[node.street]}), "
+                     f"seat {int(tail[4])} ({'big blind' if node.player else 'small blind'})")
+        lines.append(f"  pot {tail[5]:.3f} ({pot / self.rules.bb:g} bb, log-scaled), "
+                     f"cost to call {tail[6]:.3f}, remaining stack {tail[7]:.3f}")
+        lines.append(f"{self.width} numbers in total. The network outputs {len(self.actions)} numbers, one per action: "
+                     f"{' '.join(self.actions)}; legal here: {' '.join(self.tree.expand(node).actions)}.")
         return lines
 
 
 class CardReader(nn.Module):
-    """7 个牌的编号 -> 一串描述“手里和桌上是什么牌”的数（第 1 步的 CardNet 的前半截）。
+    """7 card ids -> a string of numbers describing "what is in hand and on the board" (the front half of step 1's CardNet).
 
-    每张牌的向量 = 这张牌 + 它的点数 + 它的花色（点数、花色的向量所有牌共用）。
-    底牌、翻牌、转牌、河牌四组各自加起来（组内谁先谁后无关）。
+    Each card's vector = the card + its rank + its suit (rank and suit vectors are shared by all cards).
+    The four groups (hole cards, flop, turn, river) are each summed (order within a group does not matter).
     """
 
     def __init__(self, dim: int = 32):
         super().__init__()
-        self.card = nn.Embedding(53, dim, padding_idx=NONE)     # “没发”恒为 0
+        self.card = nn.Embedding(53, dim, padding_idx=NONE)     # "not dealt" is always 0
         self.rank = nn.Embedding(14, dim, padding_idx=13)
         self.suit = nn.Embedding(5, dim, padding_idx=4)
         self.out = 4 * dim
@@ -160,14 +160,14 @@ class CardReader(nn.Module):
         missing = cards == NONE
         rank = torch.where(missing, 13, cards >> 2)
         suit = torch.where(missing, 4, cards & 3)
-        v = self.card(cards) + self.rank(rank) + self.suit(suit)                     # [几行, 7 张, dim]
-        return torch.cat([v[:, :2].sum(1), v[:, 2:5].sum(1), v[:, 5], v[:, 6]], 1)   # 底牌、翻牌、转牌、河牌
+        v = self.card(cards) + self.rank(rank) + self.suit(suit)                     # [rows, 7 cards, dim]
+        return torch.cat([v[:, :2].sum(1), v[:, 2:5].sum(1), v[:, 5], v[:, 6]], 1)   # hole cards, flop, turn, river
 
 
 class HoldemNet(nn.Module):
-    """一行数 -> 每个动作一个数。牌和下注各走一小段，合起来再过两层。
+    """A row of numbers -> one number per action. Cards and bets each go through a short part, then two layers together.
 
-    看牌的那一段（cards + seen）可以用先练好的（reader，见 train_reader）：装进来以后冻住，训练时不动它。
+    The card-reading part (cards + seen) can be pre-trained (reader, see train_reader): once loaded it is frozen and training leaves it alone.
     """
 
     def __init__(self, outputs: int, bets: int, width: int = 128, dim: int = 32, reader: dict | None = None):
@@ -188,7 +188,7 @@ class HoldemNet(nn.Module):
         return self.both(torch.cat([seen, self.bets(x[:, CARD_SLOTS:])], 1))
 
 
-# ---- 先教会看牌 ----
+# ---- Teach card reading first ----
 
 def reader_path(folder: Path | None = None) -> Path:
     from .strength import default_dir
@@ -196,10 +196,10 @@ def reader_path(folder: Path | None = None) -> Path:
 
 
 def train_reader(pool, steps: int = 10_000, dim: int = 32, width: int = 128, batch: int = 2048, seed: int = 1) -> dict:
-    """先教会看牌：把网络看牌的那半截（CardReader + 两层）接上一个临时的输出，练第 1 步的考题“看牌猜牌力”。
+    """Teach card reading first: attach a temporary output to the card-reading half (CardReader + two layers) and train on step 1's quiz, "guess hand strength from the cards".
 
-    练完把临时的输出扔掉，留下前半截：它的输出是 width 个数，描述“这手牌怎么样”，比一个牌力数字丰富得多。
-    例子来自牌池（翻牌、转牌、河牌）。翻前没有公共牌，牌池里没有，另从翻前胜率表取 1326 手补上，每批掺八分之一。
+    Afterwards the temporary output is thrown away and the front half is kept: it outputs width numbers describing "how good this hand is", much richer than a single strength number.
+    Samples come from the deal pool (flop, turn, river). Preflop has no board and is not in the pool, so 1326 hands from the preflop equity table are added, one eighth of every batch.
     """
     from .. import preflop
     from .strength import Data
@@ -231,7 +231,7 @@ def train_reader(pool, steps: int = 10_000, dim: int = 32, width: int = 128, bat
         optimizer.step()
         slower.step()
     net.eval()
-    with torch.no_grad():   # 考试：留着没看过的牌局，和全部翻前的牌
+    with torch.no_grad():   # the exam: held-out deals never seen, and all preflop hands
         late = (torch.sigmoid(net(data.test[0]).squeeze(1)) - data.test[1]).abs().mean().item()
         before = (torch.sigmoid(net(early).squeeze(1)) - early_y).abs().mean().item()
     return {"dim": dim, "width": width, "steps": steps, "cards": cards.state_dict(), "seen": seen.state_dict(),
@@ -244,27 +244,27 @@ def save_reader(reader: dict, path: Path) -> None:
 
 
 def load_reader(path: Path | None = None) -> dict | None:
-    """读先练好的看牌部分。没有这个文件就返回 None（那就全部从头学）。"""
+    """Load the pre-trained card reader. Returns None if the file is missing (then everything is learned from scratch)."""
     path = path or reader_path()
     return torch.load(path, weights_only=True) if path.exists() else None
 
 
-# ---- 两个打法对打（一个看真牌，一个看分档的牌，坐在同一张桌上）----
+# ---- Two strategies play each other (one sees real cards, one sees bucketed cards, at the same table) ----
 
 def table_player(strategy: dict):
-    """表格 AI：按分了档的决策点查表。没见过的决策点返回 None（由 play 随便挑）。"""
+    """Tabular AI: looks up the bucketed infoset in its table. Returns None for an unseen infoset (play then picks at random)."""
     return lambda game, s: strategy.get(game.infoset(s))
 
 
 class NetPlayer:
-    """网络：看真牌，问打法网络，各动作的概率。"""
+    """Network: sees the real cards, asks the policy network, returns each action's probability."""
 
     def __init__(self, policy: nn.Module, encoder: StateEncoder):
         self.policy, self.encoder = policy.eval(), encoder
         self.slot = {a: i for i, a in enumerate(encoder.actions)}
 
     def ask(self, key: str, acts) -> dict[str, float]:
-        """决策点 key 上，acts 这几个能做的动作各出多少（加起来是 1）。"""
+        """How often to play each of the legal actions acts at infoset key (sums to 1)."""
         with torch.no_grad():
             out = self.policy(torch.from_numpy(self.encoder.encode(key))[None])[0]
         return dict(zip(acts, torch.softmax(out[[self.slot[a] for a in acts]], 0).tolist()))
@@ -277,7 +277,7 @@ class NetPlayer:
 
 
 def play(game, seats, rng: random.Random, deal) -> tuple[float, float]:
-    """两个打法各坐一个位置打一手。打法是 None，或者这个决策点它答不上来，就在能做的动作里随便挑。"""
+    """Two strategies each take a seat and play one hand. If a strategy is None, or cannot answer this infoset, a legal action is picked at random."""
     s = game.next(game.root(), deal)
     while not game.is_over(s):
         player = seats[s[1].player]
@@ -291,7 +291,7 @@ def play(game, seats, rng: random.Random, deal) -> tuple[float, float]:
 
 
 def duel(game, a, b, deals: int, rng: random.Random) -> tuple[float, float]:
-    """a 对 b。每手牌打两遍，换位置各坐一次，抵消牌运。返回 a 平均每手赢多少个大盲，和这个数的标准误差。"""
+    """a against b. Each deal is played twice with seats swapped to cancel card luck. Returns a's average win per hand in bb, and its standard error."""
     root = game.root()
     total = squares = 0.0
     for _ in range(deals):
@@ -303,26 +303,26 @@ def duel(game, a, b, deals: int, rng: random.Random) -> tuple[float, float]:
     return mean, math.sqrt(max(0.0, squares / deals - mean * mean) / deals)
 
 
-# ---- 命令行 ----
+# ---- Command line ----
 
-EXAMPLE = ("As Kd", "7h 6h 2c", "pc/xp")   # 手里 A♠K♦，翻牌 7♥6♥2♣；翻前加注被跟，翻牌大盲过牌、小盲下注满池，轮到大盲
+EXAMPLE = ("As Kd", "7h 6h 2c", "pc/xp")   # holding A♠K♦, flop 7♥6♥2♣; preflop raise called, on the flop the big blind checks, the small blind bets pot, big blind to act
 
 
 def spot_key(encoder: StateEncoder, hole_text: str, board_text: str, history: str) -> str:
-    """命令行给的一手牌 -> 决策点的名字。牌或动作串不对就报 ValueError。"""
+    """A hand given on the command line -> the infoset's name. Raises ValueError if the cards or action string are wrong."""
     from ..cards import cards as parse
 
     hole, board = parse(hole_text), parse(board_text)
     if len(hole) != 2 or len(set(hole + board)) != len(hole) + len(board):
-        raise ValueError("要 2 张底牌，而且所有的牌不能重复")
+        raise ValueError("need 2 hole cards, and no card may repeat")
     try:
         node = encoder.tree.at(history)
     except KeyError:
-        raise ValueError(f"下注方案 {describe_rules(encoder.rules)} 里没有 {history!r} 这个动作串") from None
+        raise ValueError(f"betting scheme {describe_rules(encoder.rules)} has no action string {history!r}") from None
     if node.over:
-        raise ValueError(f"动作串 {history!r} 之后牌局已经结束，没有决策点")
+        raise ValueError(f"the hand is over after action string {history!r}; there is no infoset")
     if len(board) != SHOWN[node.street]:
-        raise ValueError(f"动作串 {history!r} 走到了{STREET_NAMES[node.street]}，要 {SHOWN[node.street]} 张公共牌，给了 {len(board)} 张")
+        raise ValueError(f"action string {history!r} reaches the {STREET_NAMES[node.street].lower()}, which needs {SHOWN[node.street]} board cards, got {len(board)}")
     return raw_cards(hole, board) + ":" + history
 
 
@@ -336,28 +336,28 @@ def show(rules: Rules, say, spot=EXAMPLE, reader: dict | None = None) -> None:
     encoder = StateEncoder(rules, reader=reader)
     key = spot_key(encoder, *spot)
     counts = encoder.tree.count()["decisions"]
-    say(f"{raw_game(rules).title}。")
-    say(f"下注局面有 {sum(counts):,} 个；乘上看得到的牌，决策点多到没有表装得下，所以交给网络。")
+    say(f"{raw_game(rules).title}.")
+    say(f"There are {sum(counts):,} betting situations; times the visible cards, no table can hold that many infosets, so they go to a network.")
     say()
-    say(f"一个决策点 {key!r} 变成网络的输入：")
+    say(f"One infoset {key!r} becomes the network's input:")
     for line in encoder.describe(key):
         say("  " + line)
     net = encoder.network(len(encoder.actions))
     say()
-    say(f"网络（{parameters(net):,} 个参数）：")
-    say(f"  牌：每张牌一个 {encoder.dim} 维的向量（这张牌 + 点数 + 花色），底牌、翻牌、转牌、河牌各自加起来，过两层 {encoder.hidden}")
-    say(f"  下注：{encoder.bets} 个数，过一层 {encoder.hidden}")
-    say(f"  两边接在一起，再过两层 {encoder.hidden}，输出 {len(encoder.actions)} 个数（每个动作的遗憾，或者打法）")
+    say(f"Network ({parameters(net):,} parameters):")
+    say(f"  Cards: a {encoder.dim}-dim vector per card (the card + rank + suit), summed separately for hole cards, flop, turn and river, then two layers of {encoder.hidden}")
+    say(f"  Bets: {encoder.bets} numbers, through one layer of {encoder.hidden}")
+    say(f"  Both joined, through two more layers of {encoder.hidden}, output {len(encoder.actions)} numbers (each action's regret, or the strategy)")
     with torch.no_grad():
         out = net(torch.from_numpy(encoder.encode(key))[None])[0].tolist()
-    say(f"  还没训练时，这个决策点的输出是 {' '.join(f'{a} {v:+.2f}' for a, v in zip(encoder.actions, out))}（随机的，没有意义）")
+    say(f"  Before training, the output at this infoset is {' '.join(f'{a} {v:+.2f}' for a, v in zip(encoder.actions, out))} (random, meaningless)")
     say()
     if reader:
-        say(f"看牌的那一段用的是先练好的（看牌猜牌力，{reader['steps']} 步；在没见过的牌上平均差 "
-            f"{100 * reader['error']['postflop']:.2f} 个点）。它冻住不动，")
-        say(f"所以每一轮要从头训练的只有 {trainable(net):,} 个参数。")
+        say(f"The card-reading part is pre-trained (guessing hand strength from cards, {reader['steps']} steps; off by "
+            f"{100 * reader['error']['postflop']:.2f} points on average on unseen cards). It is frozen,")
+        say(f"so only {trainable(net):,} parameters are trained from scratch each iteration.")
     else:
-        say("看牌的那一段还没有先练好的，每一轮都得从头学看牌（慢，而且学不好）。先运行：pnpm poker:deep holdem --reader")
+        say("There is no pre-trained card reader yet, so every iteration learns card reading from scratch (slow, and it learns poorly). Run first: pnpm poker:deep holdem --reader")
 
 
 def _per(seconds: float, count: int) -> float:
@@ -365,9 +365,9 @@ def _per(seconds: float, count: int) -> float:
 
 
 def speed(rules: Rules, say, seed: int = 1, quick: bool = False, reader: dict | None = None) -> dict:
-    """抽样和训练各有多快：一个个问网络、攒着问、表格版；训练一步多久；一轮下来时间花在哪。
+    """How fast sampling and training are: asking the network one at a time, batched, and the table version; time per training step; where an iteration's time goes.
 
-    quick=True 只为测试：量得很粗，也不和表格版比。
+    quick=True is for tests only: a very rough measurement, with no comparison to the table version.
     """
     import time
 
@@ -376,39 +376,39 @@ def speed(rules: Rules, say, seed: int = 1, quick: bool = False, reader: dict | 
     from .cfr import DeepCFR, fit
 
     game, encoder = raw_game(rules), StateEncoder(rules, reader=reader)
-    few = 10 if quick else 1   # 测试时每样少量几次
+    few = 10 if quick else 1   # in tests, just a few of each
     solver = DeepCFR(game, encoder=encoder, traversals=2000 // few, steps=300 // few, capacity=200_000,
                      seed=seed, batched=True)
-    solver.run(1)   # 先打一轮，让两个遗憾网络存在（第 1 轮还没有网络，是平均出）
-    say(f"{game.title}。")
-    say("两个玩家的遗憾网络都已经在（先练了一轮），用同一对网络比三种走法：")
+    solver.run(1)   # one iteration first, so both regret networks exist (iteration 1 has no network yet and plays uniformly)
+    say(f"{game.title}.")
+    say("Both players' regret networks exist (one iteration was run first); three ways of walking are compared on the same pair of networks:")
     say()
-    say(f"  {'走法':<16}{'每次抽样':>10}{'每秒抽样':>12}{'每次走的局面':>14}{'每个局面':>12}")
+    say(f"  {'Method':<24}{'per traversal':>14}{'traversals/s':>14}{'states/traversal':>18}{'per state':>12}")
     result = {}
 
     def line(label: str, name: str, seconds: float, walks: int, nodes: int) -> None:
-        result[name] = _per(seconds, nodes)   # 每个局面多少微秒
-        say(f"  {label}{_per(seconds, walks):>8.0f} 微秒{walks / seconds:>12,.0f}{nodes / walks:>14.0f}"
-            f"{_per(seconds, nodes):>10.1f} 微秒")
+        result[name] = _per(seconds, nodes)   # microseconds per state
+        say(f"  {label}{_per(seconds, walks):>11.0f} µs{walks / seconds:>14,.0f}{nodes / walks:>18.0f}"
+            f"{_per(seconds, nodes):>9.1f} µs")
 
     before, started = solver.nodes, time.perf_counter()
     for me in (0, 1):
         for _ in range(300 // few):
             solver._walk(game.root(), me, 2)
         solver._now = {}
-    line("网络，一个个问    ", "single", time.perf_counter() - started, 600 // few, solver.nodes - before)
+    line("Network, one at a time  ", "single", time.perf_counter() - started, 600 // few, solver.nodes - before)
     before, started = solver.nodes, time.perf_counter()
     for me in (0, 1):
         for _ in range(3):
             solver._sweep(me, 2, 1000 // few)
-    line("网络，攒着问      ", "batched", time.perf_counter() - started, 6000 // few, solver.nodes - before)
+    line("Network, batched        ", "batched", time.perf_counter() - started, 6000 // few, solver.nodes - before)
     if default_pool_path().exists() and not quick:
         table = MCCFR(Abstracted(rules, 10, Pool.load(default_pool_path())), seed)
         table.run(2000)
         before, started = table.nodes, time.perf_counter()
         table.run(5000)
-        line("表格（牌分 10 档）", "table", time.perf_counter() - started, 10000, table.nodes - before)
-    say("  （每次走多少局面取决于当时的打法：越乱打走得越深，所以三行的局面数不一样，看“每个局面”那一列。）")
+        line("Table (10 card buckets) ", "table", time.perf_counter() - started, 10000, table.nodes - before)
+    say('  (States per traversal depend on the current strategy: the more random the play, the deeper it goes, so the three rows differ; read the "per state" column.)')
 
     memory = solver.regrets[0]
     started = time.perf_counter()
@@ -428,19 +428,19 @@ def speed(rules: Rules, say, seed: int = 1, quick: bool = False, reader: dict | 
         thousand = (time.perf_counter() - started) / 20
     result.update(step=step, one=one, thousand=thousand)
     say()
-    say(f"问网络：一次问 1 个决策点 {1e6 * one:.0f} 微秒；一次问 1000 个 {1e3 * thousand:.1f} 毫秒（平均每个 {1e3 * thousand:.1f} 微秒）。")
-    say(f"训练网络：一步（{solver.batch} 个例子）{1e3 * step:.1f} 毫秒"
-        + ("（看牌的部分冻住了，不用练）。" if reader else "（包括从头学看牌）。"))
+    say(f"Asking the network: 1 infoset at a time {1e6 * one:.0f} µs; 1000 at a time {1e3 * thousand:.1f} ms ({1e3 * thousand:.1f} µs each on average).")
+    say(f"Training the network: one step ({solver.batch} samples) {1e3 * step:.1f} ms"
+        + (" (the card reader is frozen and not trained)." if reader else " (including learning card reading from scratch)."))
     say()
     if "table" in result:
-        say(f"按每个局面算：攒着问比一个个问快 {result['single'] / result['batched']:.1f} 倍；"
-            f"表格版不用算网络、不用存样本，还要再快 {result['batched'] / result['table']:.1f} 倍。")
-    say("一轮下来抽样和训练各占多少时间，看 --try 的输出。")
+        say(f"Per state: batched asking is {result['single'] / result['batched']:.1f}x faster than one at a time; "
+            f"the table version runs no network and stores no samples, and is another {result['batched'] / result['table']:.1f}x faster.")
+    say("For how an iteration's time splits between sampling and training, see the output of --try.")
     return result
 
 
 def blueprint_for(rules: Rules):
-    """同一个下注方案的表格 AI（随代码带的，或者本机训练过的）。没有就返回 None。"""
+    """The tabular AI for the same betting scheme (shipped with the code, or trained on this machine). Returns None if there is none."""
     from ..agent import SHIPPED
     from ..blueprint import default_dir, load_strategy
 
@@ -454,34 +454,34 @@ def blueprint_for(rules: Rules):
 
 def try_training(rules: Rules, iterations: int, say, traversals: int = 3000, steps: int = 1000,
                  deals: int = 10000, seed: int = 1, pool=None, reader: dict | None = None, **settings) -> dict:
-    """小规模试一次：Deep CFR 练几十轮，然后和乱打的对手、和表格 AI 各打 deals 手牌（每手换位置打两遍）。"""
+    """A small trial run: train Deep CFR for a few dozen iterations, then play deals hands each against random play and the tabular AI (each deal twice with seats swapped)."""
     import time
 
     from ..abstraction import Abstracted, Pool, default_pool_path
     from ..toy.mccfr import MCCFR
     from .cfr import DeepCFR, parameters
 
-    arena = Abstracted(rules, 10, pool or Pool.load(default_pool_path()))   # 对打用的桌子：牌里带着分档，表格 AI 查得到
+    arena = Abstracted(rules, 10, pool or Pool.load(default_pool_path()))   # the table for the matches: deals carry buckets, so the tabular AI can look them up
     found = blueprint_for(rules)
     rival = table_player(found[1]) if found else None
     game, encoder = raw_game(rules), StateEncoder(rules, reader=reader, **settings)
     solver = DeepCFR(game, encoder=encoder, traversals=traversals, steps=steps, capacity=1_000_000,
                      seed=seed, batched=True)
-    say(f"小规模试训练：{game.title}。")
+    say(f"Small trial run: {game.title}.")
     blank = solver._blank()
-    say(f"网络 {parameters(blank):,} 个参数，" + (f"其中看牌的部分是先练好的，冻住不动；要练的 {trainable(blank):,} 个。"
-                                              if reader else "全部从头学（包括看牌）。"))
-    say(f"{iterations} 轮，每轮两个玩家各抽样 {traversals} 次，遗憾网络每次从头训练 {steps} 步。")
+    say(f"Network: {parameters(blank):,} parameters, " + (f"of which the card reader is pre-trained and frozen; {trainable(blank):,} to train."
+                                              if reader else "all learned from scratch (including card reading)."))
+    say(f"{iterations} iterations, {traversals} traversals per player per iteration, regret network trained from scratch for {steps} steps each time.")
     if found:
-        say(f"对手：乱打的；表格 AI（牌分 10 档，训练了 {found[0].get('iterations', 0):,} 轮）。")
+        say(f"Opponents: random play; the tabular AI (10 card buckets, trained for {found[0].get('iterations', 0):,} iterations).")
     say()
-    say(f"  {'轮数':<6}{'抽样次数':<10}{'用时':<10}{'其中抽样':<10}{'其中训练':<10}遗憾样本")
+    say(f"  {'Iter':<8}{'Traversals':<14}{'Time':>7}{'sampling':>12}{'training':>12}     Regret samples")
     marks = sorted({max(1, iterations // 3), iterations})
     started = time.perf_counter()
     for mark in marks:
         solver.run(mark - solver.iterations)
-        say(f"  {mark:<8}{mark * traversals:<14}{time.perf_counter() - started:>5.0f} 秒{solver.clock[0]:>9.0f} 秒"
-            f"{solver.clock[1]:>11.0f} 秒     {solver.regrets[0].seen + solver.regrets[1].seen:,}")
+        say(f"  {mark:<8}{mark * traversals:<14}{time.perf_counter() - started:>5.0f} s{solver.clock[0]:>10.0f} s"
+            f"{solver.clock[1]:>10.0f} s     {solver.regrets[0].seen + solver.regrets[1].seen:,}")
     spent = time.perf_counter() - started
     policy = solver.average_net()
     table = MCCFR(arena, seed)
@@ -493,15 +493,15 @@ def try_training(rules: Rules, iterations: int, say, traversals: int = 3000, ste
             results.append(duel(arena, player, rival, deals, random.Random(seed + 2)))
         return results
 
-    rows = [("网络，看真牌" + ("" if reader else "，从头学看牌"), versus(NetPlayer(policy, encoder))),
-            (f"表格（10 档），同样抽样 {iterations * traversals} 次", versus(table_player(table.average())))]
+    rows = [("Network, real cards" + ("" if reader else ", card reading from scratch"), versus(NetPlayer(policy, encoder))),
+            (f"Table (10 buckets), same {iterations * traversals} traversals", versus(table_player(table.average())))]
     say()
-    say(f"训练用时 {spent:.0f} 秒。各打 {deals} 手牌（每手换位置打两遍），平均每手赢多少个大盲：")
+    say(f"Training took {spent:.0f} s. {deals} hands against each (each deal twice with seats swapped), average bb won per hand:")
     say()
-    say(f"  {'':<34}{'对乱打':<18}" + ("对表格 AI" if rival else ""))
+    say(f"  {'':<50}{'vs random':<18}" + ("vs tabular AI" if rival else ""))
     from ..toy.play import _pad
     for label, results in rows:
-        say(f"  {_pad(label, 36)}" + "".join(_pad(f"{mean:+.2f} ±{error:.2f}", 18) for mean, error in results))
+        say(f"  {_pad(label, 50)}" + "".join(_pad(f"{mean:+.2f} ±{error:.2f}", 18) for mean, error in results))
     return {"seconds": spent, "walk": solver.clock[0], "fit": solver.clock[1],
             "net": rows[0][1], "table": rows[1][1], "solver": solver, "policy": policy}
 
@@ -511,22 +511,22 @@ def main(argv=None, out=None) -> None:
     import sys
 
     out = out or sys.stdout
-    parser = argparse.ArgumentParser(prog="deep holdem", description="德州的决策点怎么交给网络，训练会有多快")
-    parser.add_argument("--sizes", default="p", help="允许的下注尺寸：t 三分之一池 h 半池 q 四分之三池 p 满池 d 两倍池（默认 p）")
-    parser.add_argument("--cap", type=int, default=3, help="每条街最多几次带尺寸的下注 / 加注（默认 3）")
-    parser.add_argument("--spot", nargs=3, metavar=("底牌", "公共牌", "动作串"),
-                        help='看这个决策点变成什么数，例如 --spot "As Kd" "7h 6h 2c" pc/xp（翻前没有公共牌，写 ""）')
-    parser.add_argument("--speed", action="store_true", help="量抽样和训练的速度")
-    parser.add_argument("--try", dest="attempt", nargs="?", const=20, type=int, metavar="轮数",
-                        help="小规模试训练（默认 20 轮），再和乱打、和表格 AI 对打")
-    parser.add_argument("--traversals", type=int, default=3000, metavar="次数", help="试训练时每一轮每个玩家抽样几次")
-    parser.add_argument("--steps", type=int, default=1000, metavar="步数", help="试训练时每次训练遗憾网络走几步")
-    parser.add_argument("--reader", nargs="?", const=10_000, type=int, metavar="步数",
-                        help="先教会看牌：练“看牌猜牌力”（默认 1 万步，约 20 秒），存下看牌的那半截网络")
-    parser.add_argument("--scratch", action="store_true", help="不用先练好的看牌部分，全部从头学（对照用）")
-    parser.add_argument("--pool", type=Path, default=None, help="牌池文件（默认 data/deal_pool.bin）")
-    parser.add_argument("--dir", type=Path, default=None, help="看牌部分存在哪（默认 data/models/）")
-    parser.add_argument("--deals", type=int, default=10000, metavar="手数", help="试训练后对打几手牌")
+    parser = argparse.ArgumentParser(prog="deep holdem", description="How hold'em infosets are fed to the network, and how fast training will be")
+    parser.add_argument("--sizes", default="p", help="allowed bet sizes: t third pot, h half pot, q three-quarter pot, p pot, d double pot (default p)")
+    parser.add_argument("--cap", type=int, default=3, help="max sized bets / raises per street (default 3)")
+    parser.add_argument("--spot", nargs=3, metavar=("HOLE", "BOARD", "HISTORY"),
+                        help='show what numbers this infoset becomes, e.g. --spot "As Kd" "7h 6h 2c" pc/xp (preflop has no board: write "")')
+    parser.add_argument("--speed", action="store_true", help="measure sampling and training speed")
+    parser.add_argument("--try", dest="attempt", nargs="?", const=20, type=int, metavar="ITERATIONS",
+                        help="small trial run (default 20 iterations), then play random play and the tabular AI")
+    parser.add_argument("--traversals", type=int, default=3000, metavar="N", help="trial run: traversals per player per iteration")
+    parser.add_argument("--steps", type=int, default=1000, metavar="STEPS", help="trial run: steps per regret-network training")
+    parser.add_argument("--reader", nargs="?", const=10_000, type=int, metavar="STEPS",
+                        help='teach card reading first: train "guess hand strength from the cards" (default 10,000 steps, about 20 s) and save the card-reading half of the network')
+    parser.add_argument("--scratch", action="store_true", help="no pre-trained card reader, learn everything from scratch (for comparison)")
+    parser.add_argument("--pool", type=Path, default=None, help="deal pool file (default data/deal_pool.bin)")
+    parser.add_argument("--dir", type=Path, default=None, help="where the card reader is saved (default data/models/)")
+    parser.add_argument("--deals", type=int, default=10000, metavar="HANDS", help="hands to play after the trial run")
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args(argv)
 
@@ -539,35 +539,35 @@ def main(argv=None, out=None) -> None:
         parser.error(str(err))
     from ..abstraction import Pool, default_pool_path
 
-    torch.set_num_threads(1)   # 网络小，多线程反而慢
+    torch.set_num_threads(1)   # the network is small; more threads only slow it down
     pool_path = args.pool or default_pool_path()
     path = reader_path(args.dir)
 
     def pool():
         if not pool_path.exists():
-            parser.error(f"没有牌池：{pool_path}（先运行 pnpm poker:buckets --build 400000）")
+            parser.error(f"No deal pool: {pool_path} (run pnpm poker:buckets --build 400000 first)")
         return Pool.load(pool_path)
 
     if args.reader is not None:
         if args.reader < 1:
-            parser.error("步数至少是 1")
-        say(f"先教会看牌：练“看牌猜牌力”{args.reader} 步……")
+            parser.error("steps must be at least 1")
+        say(f'Teaching card reading first: training "guess hand strength from the cards" for {args.reader} steps...')
         reader = train_reader(pool(), args.reader, seed=args.seed)
         save_reader(reader, path)
-        say(f"在没见过的牌上，猜的和答案平均差 {100 * reader['error']['postflop']:.2f} 个点"
-            f"（翻前 {100 * reader['error']['preflop']:.2f}）。看牌的那半截存到了 {path}")
+        say(f"On unseen cards, the guess is off from the answer by {100 * reader['error']['postflop']:.2f} points on average"
+            f" (preflop {100 * reader['error']['preflop']:.2f}). The card-reading half was saved to {path}")
         return
     reader = None if args.scratch else load_reader(path)
     if args.speed:
         speed(rules, say, args.seed, reader=reader)
     elif args.attempt is not None:
         if min(args.attempt, args.traversals, args.steps, args.deals) < 1:
-            parser.error("轮数、抽样次数、训练步数、手数都至少是 1")
+            parser.error("iterations, traversals, training steps and hands must each be at least 1")
         try_training(rules, args.attempt, say, args.traversals, args.steps, args.deals, args.seed,
                      pool=pool(), reader=reader)
     else:
         spot = args.spot or EXAMPLE
-        if not args.spot and rules.sizes != "p":   # 例子里的动作串是按满池写的；别的方案就随机走到一个决策点
+        if not args.spot and rules.sizes != "p":   # the example's action string is written for pot-sized bets; other schemes walk to a random infoset
             spot = random_spot(rules, args.seed)
         try:
             show(rules, say, tuple(spot), reader)
@@ -576,7 +576,7 @@ def main(argv=None, out=None) -> None:
 
 
 def random_spot(rules: Rules, seed: int) -> tuple[str, str, str]:
-    """随便走到翻牌上的一个决策点，拿来当例子。"""
+    """Walk to some infoset on the flop at random, to use as an example."""
     game, rng = raw_game(rules), random.Random(seed)
     while True:
         s = game.next(game.root(), game.draw(game.root(), rng))

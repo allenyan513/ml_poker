@@ -1,9 +1,9 @@
 [project]
 name = "holdem"
 version = "0.1.0"
-description = "德州扑克：命令行可玩的无限注德州 + 第一代规则机器人，以后在同一个引擎上训练 AI"
+description = "Texas hold'em: no-limit hold'em playable on the command line + first-generation rule-based bots; AIs are trained on the same engine"
 requires-python = ">=3.11"
-# 引擎、机器人、命令行都只用标准库：以后要搬到浏览器（Pyodide）或拿去训练都不用改
+# The engine, bots and command line use only the standard library: moving to the browser (Pyodide) or to training needs no changes
 dependencies = []
 
 [project.scripts]
@@ -27,7 +27,7 @@ packages = ["src/holdem"]
 dev = [
     "pytest>=9.1.1",
 ]
-# 第四阶段（神经网络）才用得到。游戏、规则机器人、表格 AI 都不依赖它：uv run --group ml ...
+# Only needed for Phase 4 (neural networks). The game, rule-based bots and tabular AI do not depend on it: uv run --group ml ...
 ml = [
     "numpy>=2.0",
     "torch>=2.6",

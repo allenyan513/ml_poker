@@ -1,4 +1,4 @@
-"""本地开发服务器打的包：浏览器里的 Pyodide 只有这个包，蓝图 AI 要用的数据文件必须在里面。"""
+"""The package zipped by the local dev server: it is all Pyodide has in the browser, so the data files the Blueprint AI needs must be inside."""
 
 import importlib.util
 import io
@@ -25,7 +25,7 @@ def test_package_zip_has_code_and_data():
 
 
 def test_page_only_uses_what_the_adapter_offers():
-    # 页面调的每个方法，Session 上都得有
+    # every method the page calls must exist on Session
     import re
 
     from holdem.webapi import Session
@@ -35,7 +35,7 @@ def test_page_only_uses_what_the_adapter_offers():
 
 
 def test_build_makes_a_complete_static_site(tmp_path):
-    # 上线用的目录：页面引用的每个本地文件都得在里面，牌局代码的包也在
+    # the directory that goes live: every local file the page refers to must be in it, and so must the package with the game code
     import re
     import sys
 

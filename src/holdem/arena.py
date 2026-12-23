@@ -1,15 +1,15 @@
-"""对打场：两个机器人在第一阶段的真引擎上单挑很多手，看谁赢、赢得显不显著。
+"""Arena: two bots play many heads-up hands on the real Phase 1 engine, to see who wins and whether the win is significant.
 
-为了把牌运压下去，用“重复牌局”：每手牌打两遍，第二遍两人交换底牌和位置。
-好牌坏牌、先手后手，双方各拿一次，剩下的差别主要就是打法的差别。每手开始时两人的筹码都重置成 100 个大盲。
+To push card luck down it uses "duplicate deals": every hand is played twice, the second time with hole cards and seats swapped.
+Good and bad cards, first and second to act, each side gets them once, so what is left is mostly the difference in strategy. Both stacks reset to 100 bb at the start of every hand.
 
-结果的单位是“每百手赢多少个大盲”，后面的 ± 是标准误差。平均数超过 2 倍误差，才算不是运气（95% 把握）。
+Results are in bb/100 (big blinds won per 100 hands), and the ± after them is the standard error. Only a mean more than 2 errors away from zero counts as more than luck (95% confidence).
 
-    uv run arena                       # 蓝图 对 三种规则机器人，各 2 万手牌（每手打两遍）
-    uv run arena --hero bp:p3-k10      # 换一个蓝图（data/blueprints/ 下的目录名）
-    uv run arena --hero t --vs c,l     # 规则机器人之间也能打
-    uv run arena --deals 2000          # 少打一点，快
-    uv run --group ml arena --hero net --vs c,t,l,bp   # 第四阶段的网络（需要 PyTorch；也可以写 deep arena）
+    uv run arena                       # blueprint vs the three rule-based bots, 20,000 hands each (every hand played twice)
+    uv run arena --hero bp:p3-k10      # use another blueprint (a directory name under data/blueprints/)
+    uv run arena --hero t --vs c,l     # rule-based bots can play each other too
+    uv run arena --deals 2000          # play fewer hands, faster
+    uv run --group ml arena --hero net --vs c,t,l,bp   # the Phase 4 network (needs PyTorch; deep arena works too)
 """
 
 from __future__ import annotations
@@ -23,22 +23,22 @@ from .bots import STYLES, Bot, RandomBot
 from .game import Game
 
 STACK, SB, BB = 200, 1, 2
-_LOADED: dict = {}  # 每个进程里蓝图文件只读一次
+_LOADED: dict = {}  # each process reads a blueprint file only once
 
 
 def label(spec: str) -> str:
     if spec in STYLES:
         return STYLES[spec].name
     if spec == "random":
-        return "乱打"
+        return "Random"
     if spec == "net" or spec.startswith("net:"):
-        return "网络" + (f"（{spec[4:]}）" if spec[4:] else "")
-    return "蓝图" + (f"（{spec[3:]}）" if spec.startswith("bp:") else "")
+        return "Network" + (f" ({spec[4:]})" if spec[4:] else "")
+    return "Blueprint" + (f" ({spec[3:]})" if spec.startswith("bp:") else "")
 
 
 def make_bot(spec: str, seed: int):
-    """c / t / l 是三种规则机器人，random 是乱打，bp 是默认的蓝图，bp:名字 是指定的蓝图；
-    net 是随代码带的网络，net:名字 是自己训练的（data/models/<名字>/）。"""
+    """c / t / l are the three rule-based bots, random plays at random, bp is the default blueprint, bp:NAME is a named blueprint;
+    net is the network shipped with the code, net:NAME is one you trained yourself (data/models/<NAME>/)."""
     if spec in STYLES:
         return Bot(spec, seed=seed)
     if spec == "random":
@@ -47,19 +47,19 @@ def make_bot(spec: str, seed: int):
         path = blueprint_path(spec[3:] or None)
         if path not in _LOADED:
             if not path.exists():
-                raise FileNotFoundError(f"没有蓝图文件：{path}")
+                raise FileNotFoundError(f"No blueprint file: {path}")
             _LOADED[path] = load_strategy(path)
         meta, strategy = _LOADED[path]
         return BlueprintBot(strategy, meta, seed)
     if spec == "net" or spec.startswith("net:"):
-        from .deep.agent import NetBot, policy_path   # 用到才装载 PyTorch：其余的机器人不需要它
+        from .deep.agent import NetBot, policy_path   # load PyTorch only when it is used: the other bots don't need it
         return NetBot.load(policy_path(spec[4:] or None), seed)
-    raise ValueError(f"不认识的机器人：{spec}（可选 c、t、l、random、bp、bp:名字、net、net:名字）")
+    raise ValueError(f"Unknown bot: {spec} (choose from c, t, l, random, bp, bp:NAME, net, net:NAME)")
 
 
 def play(bots, holes, board, button: int) -> tuple[int, int]:
-    """打一手：bots[座位]，holes[座位]，返回两个座位各赢多少筹码。"""
-    game = Game(["甲", "乙"], stack=STACK, sb=SB, bb=BB, button=button)
+    """Play one hand: bots[seat], holes[seat]; returns how many chips each of the two seats won."""
+    game = Game(["A", "B"], stack=STACK, sb=SB, bb=BB, button=button)
     game.start_hand(holes={0: list(holes[0]), 1: list(holes[1])}, board=list(board))
     while not game.hand_over:
         seat = game.to_act
@@ -76,13 +76,13 @@ def _chunk(args) -> tuple[list[float], dict]:
         cards = rng.sample(range(52), 9)
         mine, theirs, board = cards[0:2], cards[2:4], cards[4:]
         first = play(bots, (mine, theirs), board, button=0)[0]
-        second = play(bots, (theirs, mine), board, button=1)[0]   # 换底牌、换位置再打一遍
+        second = play(bots, (theirs, mine), board, button=1)[0]   # play it again with hole cards and seats swapped
         results.append((first + second) / 2 / BB)
     return results, getattr(bots[0], "counts", {})
 
 
 def match(hero: str, villain: str, deals: int, seed: int = 1, workers: int | None = None) -> dict:
-    """hero 对 villain 打 deals 手牌（每手两遍）。返回 hero 平均每手赢多少个大盲、标准误差等。"""
+    """hero plays deals hands against villain (each hand twice). Returns hero's mean win per hand in big blinds, the standard error, etc."""
     jobs = [(hero, villain, seed * 1_000_003 + i, min(250, deals - start))
             for i, start in enumerate(range(0, deals, 250))]
     if workers == 1 or len(jobs) == 1:
@@ -104,8 +104,8 @@ def match(hero: str, villain: str, deals: int, seed: int = 1, workers: int | Non
 
 def verdict(mean: float, se: float) -> str:
     if se == 0 or abs(mean) < 2 * se:
-        return "分不出输赢（差距在误差以内）"
-    return ("赢" if mean > 0 else "输") + ("，非常显著" if abs(mean) > 4 * se else "，显著")
+        return "can't tell who wins (the gap is within the error)"
+    return ("wins" if mean > 0 else "loses") + (", very significant" if abs(mean) > 4 * se else ", significant")
 
 
 def main(argv=None, out=None, hero: str = "bp", vs: str = "c,t,l") -> None:
@@ -114,12 +114,12 @@ def main(argv=None, out=None, hero: str = "bp", vs: str = "c,t,l") -> None:
     import time
 
     out = out or sys.stdout
-    parser = argparse.ArgumentParser(prog="arena", description="两个机器人在真引擎上单挑")
+    parser = argparse.ArgumentParser(prog="arena", description="Two bots play heads-up on the real engine")
     parser.add_argument("--hero", default=hero,
-                        help=f"主角（默认 {hero}）：bp 蓝图、bp:名字、net 网络（需要 PyTorch）、net:名字、c、t、l、random")
-    parser.add_argument("--vs", default=vs, help=f"对手，逗号分开（默认 {vs}）")
-    parser.add_argument("--deals", type=int, default=20_000, help="每个对手打多少手牌，每手打两遍（默认 2 万）")
-    parser.add_argument("--workers", type=int, help="用几个进程（默认有几个核用几个）")
+                        help=f"the hero (default {hero}): bp blueprint, bp:NAME, net network (needs PyTorch), net:NAME, c, t, l, random")
+    parser.add_argument("--vs", default=vs, help=f"opponents, comma-separated (default {vs})")
+    parser.add_argument("--deals", type=int, default=20_000, help="hands per opponent, each played twice (default 20,000)")
+    parser.add_argument("--workers", type=int, help="number of processes (default: one per core)")
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args(argv)
 
@@ -133,22 +133,22 @@ def main(argv=None, out=None, hero: str = "bp", vs: str = "c,t,l") -> None:
     except (ValueError, FileNotFoundError) as err:
         parser.error(str(err))
     except ImportError:
-        parser.error("网络需要 PyTorch：用 uv run --group ml arena ...（或 pnpm poker:deep arena ...）")
-    say(f"{label(args.hero)} 对 {len(villains)} 个对手，各 {args.deals:,} 手牌 × 2 遍（换底牌和位置），每手 100 个大盲重新开始。")
+        parser.error("the network needs PyTorch: use uv run --group ml arena ... (or pnpm poker:deep arena ...)")
+    say(f"{label(args.hero)} vs {len(villains)} opponent{'s' if len(villains) > 1 else ''}, {args.deals:,} hands each × 2 passes (hole cards and seats swapped), every hand starts again at 100 bb.")
     say()
-    say(f"  {'对手':<10}{'每百手赢（大盲）':>14}{'':4}{'结论'}")
+    say(f"  {'Opponent':<18}{'bb/100 won':>12}{'':10}{'Verdict'}")
     for villain in villains:
         started = time.perf_counter()
         r = match(args.hero, villain, args.deals, args.seed, args.workers)
-        say(f"  {label(villain):<10}{100 * r['mean']:>+12.1f} ±{100 * r['se']:<6.1f}  {verdict(r['mean'], r['se'])}"
-            f"   （{time.perf_counter() - started:.0f} 秒）")
+        say(f"  {label(villain):<18}{100 * r['mean']:>+12.1f} ±{100 * r['se']:<6.1f}  {verdict(r['mean'], r['se'])}"
+            f"   ({time.perf_counter() - started:.0f} s)")
         c = r["counts"]
-        if c.get("decisions") and args.hero.startswith("net"):   # 网络什么牌都答得上来，只会走出下注树
-            say(f"  {'':<10}  {label(args.hero)}行动 {c['decisions']:,} 次，其中 {c['off_tree'] / c['decisions']:.1%} "
-                f"走出了它认识的下注树（改用保守打法）")
+        if c.get("decisions") and args.hero.startswith("net"):   # the network has an answer for every hand, it can only leave the betting tree
+            say(f"  {'':<18}  {label(args.hero)} acted {c['decisions']:,} times, {c['off_tree'] / c['decisions']:.1%} of them "
+                f"left the betting tree it knows (falling back to cautious play)")
         elif c.get("decisions"):
-            say(f"  {'':<10}  {label(args.hero)}行动 {c['decisions']:,} 次，其中 {c['off_tree'] / c['decisions']:.1%} 走出了蓝图，"
-                f"{c['unseen'] / c['decisions']:.1%} 是蓝图没见过的决策点")
+            say(f"  {'':<18}  {label(args.hero)} acted {c['decisions']:,} times, {c['off_tree'] / c['decisions']:.1%} of them left the blueprint, "
+                f"{c['unseen'] / c['decisions']:.1%} were infosets the blueprint has never seen")
 
 
 if __name__ == "__main__":

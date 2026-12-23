@@ -1,1 +1,1 @@
-"""第四阶段：用神经网络代替策略表。这个目录下的模块需要 PyTorch（uv run --group ml ...），其余模块都不依赖它。"""
+"""Phase 4: a neural network replaces the strategy table. Modules in this directory need PyTorch (uv run --group ml ...); no other module depends on it."""

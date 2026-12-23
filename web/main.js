@@ -1,6 +1,7 @@
-// 德州扑克网页端。规则、机器人、提示全在 Pyodide 里跑的同一份 Python（holdem），
-// 这里只做三件事：把 holdem.webapi.Session 返回的 JSON 画出来、按节奏播放事件、把你的点击变成动作。
-// 页面自己不算筹码、不判断输赢：每个事件都带着“这件事发生之后的牌桌”，照着画就行。
+// Texas hold'em in the browser. Rules, bots and hints all come from the same Python (holdem) running in Pyodide.
+// This file does three things: draws the JSON that holdem.webapi.Session returns, plays events at a steady
+// pace, and turns your clicks into actions. The page never counts chips or decides who won: every event
+// carries "the table after this event", so it just draws that.
 
 import { sound } from './sound.js';
 
@@ -9,45 +10,45 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const SUITS = { s: '♠', h: '♥', d: '♦', c: '♣' };
 const HUMAN = 0;
 
-// ---- 启动 Pyodide，装载 holdem ----
+// ---- start Pyodide, load holdem ----
 
 let session;
 try {
-  $('loading-text').textContent = '正在加载 Python 运行时…';
-  const zipPromise = fetch('holdem.zip').then((r) => r.arrayBuffer()); // 和运行时同时下载
+  $('loading-text').textContent = 'Loading the Python runtime…';
+  const zipPromise = fetch('holdem.zip').then((r) => r.arrayBuffer()); // downloads alongside the runtime
   const pyodide = await loadPyodide();
-  $('loading-text').textContent = '正在装载牌局代码…';
+  $('loading-text').textContent = 'Loading the game code…';
   pyodide.unpackArchive(await zipPromise, 'zip');
   session = pyodide.pyimport('holdem.webapi').Session();
 } catch (err) {
   $('loading').classList.add('failed');
-  $('loading-text').textContent = `加载失败：${err}`;
+  $('loading-text').textContent = `Failed to load: ${err}`;
   throw err;
 }
 
-/** 调 Session 的一个方法。参数和返回值都是 JSON；做不了的请求返回 {ok: false, error}。 */
+/** Call one Session method. Arguments and return values are JSON; a request that cannot be done returns {ok: false, error}. */
 function call(method, ...args) {
   try {
     const text = session[method](...args.map((a) => (typeof a === 'object' ? JSON.stringify(a) : a)));
     return JSON.parse(text);
-  } catch (err) { // Python 那边真的出了异常（不该发生）：留在控制台里，页面上说一声
+  } catch (err) { // a real exception on the Python side (should not happen): keep it in the console and say so on the page
     console.error(err);
-    return { ok: false, error: `程序出错了：${String(err).trim().split('\n').pop()}` };
+    return { ok: false, error: `Something went wrong: ${String(err).trim().split('\n').pop()}` };
   }
 }
 
-// ---- 页面上的状态 ----
+// ---- page state ----
 
-const DELAY = { think: 700, rebuy: 450, blind: 250, street: 650, refund: 450, showdown: 700, win: 650 }; // 毫秒
-const NEXT_DELAY = { fold: 2400, showdown: 4200 }; // 一手打完到自动发下一手：摊牌的要多留点时间看牌
-let speed = Number(localStorage.getItem('poker.speed')) || 1; // 停顿的倍数，越小越快
-let config = null;     // 这一局的开局设置：{bots, stack, sb, bb, rebuy}
-let ended = false;     // 点了“结束”：牌桌留着看，但不能再行动
-let S = null;          // 最近一次回复：座位、你的底牌、能做的动作、结果……
-let T = null;          // 现在画在桌上的牌桌（筹码、本轮投入、底池、公共牌）
-let view = {};         // 只和显示有关的东西：谁在想、谁刚说了什么、亮了什么牌
-let playing = 0;       // 每开一局加一：旧的一局里还在等的停顿醒来后发现对不上就自己退出
-let games = 0;         // 开过几局：换了一局，桌上的座位要重新摆
+const DELAY = { think: 700, rebuy: 450, blind: 250, street: 650, refund: 450, showdown: 700, win: 650 }; // milliseconds
+const NEXT_DELAY = { fold: 2400, showdown: 4200 }; // from the end of a hand to the automatic next deal: a showdown gets more time to read the cards
+let speed = Number(localStorage.getItem('poker.speed')) || 1; // multiplier for the pauses; smaller is faster
+let config = null;     // this game's settings: {bots, stack, sb, bb, rebuy}
+let ended = false;     // "End" was clicked: the table stays on screen, but no more actions
+let S = null;          // the latest reply: seats, your hole cards, legal actions, result…
+let T = null;          // the table as drawn right now (stacks, bets this round, pot, board)
+let view = {};         // display-only things: who is thinking, who just said what, which cards are shown
+let playing = 0;       // plus one per game: a pause left over from an old game wakes up, sees a mismatch and quits
+let games = 0;         // how many games have been started: on a new game the seats on the table are laid out again
 
 const pause = (kind) => sleep(DELAY[kind] * speed);
 
@@ -55,23 +56,24 @@ function resetView() {
   view = { acting: null, said: {}, shown: {}, won: {}, fresh: [], banner: [], settled: false, dealing: false };
 }
 
-// ---- 动画用的小工具 ----
-// 动画只是好看：牌桌上的数都已经是事件发生之后的了，动画放不放、放到一半被打断，都不影响牌局。
+// ---- small tools for animation ----
+// Animation is only for looks: the numbers on the table are already those after the event, so whether an
+// animation plays, or is cut off halfway, makes no difference to the game.
 
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 const noMotion = () => still.matches;
-const tempo = () => Math.min(1.25, Math.max(0.45, speed)); // 动画跟着“节奏”快慢，但不会慢到拖沓、快到看不见
+const tempo = () => Math.min(1.25, Math.max(0.45, speed)); // animations follow the "Pace", but never so slow they drag or so fast you miss them
 const EASE = 'cubic-bezier(0.2, 0.7, 0.3, 1)';
-const DEAL_GAP = 70;   // 发牌：一张接一张，隔多少毫秒
-const DEAL_FLY = 300;  // 一张牌从桌子中间飞到座位要多久
-const SWEEP = 380;     // 一条街打完，各人面前的注收进底池要多久
+const DEAL_GAP = 70;   // dealing: one card after another, this many milliseconds apart
+const DEAL_FLY = 300;  // how long a card takes to fly from the middle of the table to a seat
+const SWEEP = 380;     // how long it takes, when a street is over, to sweep everyone's bets into the pot
 
 function center(el) {
   const r = el.getBoundingClientRect();
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 }
 
-/** 只在内容变了的时候改页面：正在放的动画不会被下一次重画打断。 */
+/** Change the page only when the content changed: a running animation is not cut off by the next redraw. */
 function put(el, html) {
   if (el.shown === html) return false;
   el.shown = html;
@@ -79,7 +81,7 @@ function put(el, html) {
   return true;
 }
 
-/** 一枚筹码从 from 飞到 to（屏幕上的两个点），飞到就消失。 */
+/** A chip flies from from to to (two points on the screen) and disappears when it arrives. */
 function fly(text, from, to, delay = 0) {
   if (noMotion()) return;
   const box = $('table').getBoundingClientRect();
@@ -97,20 +99,23 @@ function fly(text, from, to, delay = 0) {
   ], { duration: SWEEP * tempo(), delay, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', fill: 'both' }).finished.then(done, done);
 }
 
-// ---- 座位摆在哪 ----
-// 每个座位两个 0～1 的数：在牌桌这个方框里从左到右、从上到下的位置（样式表负责换算，并保证不出框）。
-// 另外两个数是“面前的注往哪个方向放”。你在正下方，其余的人顺时针排开（行动顺序也是顺时针）。
+// ---- where the seats go ----
+// Two numbers from 0 to 1 per seat: its position inside the table box, left to right and top to bottom
+// (the stylesheet does the conversion and keeps it inside the box). Two more numbers say which way the
+// bet in front of the seat is placed. You sit at the bottom, the others go round clockwise (the order of
+// play is clockwise too).
 
-function wideSpot(i, n) { // 横屏：均匀排在一个椭圆上，注朝桌子中心放
+function wideSpot(i, n) { // landscape: spread evenly on an ellipse, bets placed towards the table centre
   const at = (k) => Math.PI / 2 + (k * 2 * Math.PI) / n;
-  const snap = (v) => (Math.abs(v) < 1e-9 ? 0 : v); // cos(90°) 算出来是 6e-17 而不是 0：不抹掉的话下面一除就跑到角上去了
+  const snap = (v) => (Math.abs(v) < 1e-9 ? 0 : v); // cos(90°) comes out as 6e-17, not 0: left as is, the division below would send the seat into a corner
   const [c, sn] = [snap(Math.cos(at(i))), snap(Math.sin(at(i)))];
-  // 最靠边的那个座位正好贴到方框的左右两边（6 个人时不然会空出一截）；单挑时两个人都在正中，不用拉
+  // The outermost seat touches the left and right edges of the box exactly (with 6 players there would
+  // otherwise be a gap); heads-up both players are dead centre and need no stretching
   const reach = Math.max(...Array.from({ length: n }, (_, k) => Math.abs(snap(Math.cos(at(k)))))) || 1;
   return [0.5 + (0.5 * c) / reach, 0.5 + 0.5 * sn, -c, -sn];
 }
 
-// 竖屏：公共牌横在中间，几乎和桌面一样宽，所以对手排在它的上面和下面，两边各一列
+// Portrait: the board lies across the middle, almost as wide as the table, so the opponents go above and below it, one column on each side
 const TALL = {
   2: [[0.5, 0]],
   3: [[0, 0.16], [1, 0.16]],
@@ -122,11 +127,11 @@ const TALL = {
 function tallSpot(i, n) {
   if (i === HUMAN) return [0.5, 1, 0, -1];
   const [x, y] = TALL[n][i - 1];
-  if (x === 0.5) return [x, y, 0, 1];      // 正上方：注放在下面
-  return [x, y, x < 0.5 ? 1 : -1, 0];      // 两边：注放在靠里的一侧
+  if (x === 0.5) return [x, y, 0, 1];      // top centre: the bet goes below
+  return [x, y, x < 0.5 ? 1 : -1, 0];      // the sides: the bet goes on the inner side
 }
 
-// ---- 画 ----
+// ---- drawing ----
 
 function cardHtml(code, cls = '') {
   if (!code) return `<span class="card back ${cls}"></span>`;
@@ -135,8 +140,8 @@ function cardHtml(code, cls = '') {
   return `<span class="card ${red} ${cls}"><b>${rank}</b><i>${SUITS[code[1]]}</i></span>`;
 }
 
-let seatEls = [];   // 每个座位在页面上的几块：只建一次，之后只改变了的地方
-let seatsOf = -1;   // 这些座位是第几局的
+let seatEls = [];   // each seat's pieces on the page: built once, after that only what changed is touched
+let seatsOf = -1;   // which game these seats belong to
 
 function buildSeats() {
   const n = S.seats.length;
@@ -163,7 +168,7 @@ function buildSeats() {
   });
 }
 
-/** 座位上现在该放什么牌：''（没有）、'back'（两张背面）、或者亮出来的牌。 */
+/** Which cards belong on the seat now: '' (none), 'back' (two face-down cards), or the cards shown. */
 function cardsKey(i) {
   const seat = S.seats[i];
   if (seat.out) return '';
@@ -178,7 +183,7 @@ function renderCards(el, i) {
   const before = el.key;
   el.key = key;
   if (!key) {
-    // 弃牌：两张牌往桌子中间一扔。别的情况（出局、新的一手）直接收走
+    // Fold: the two cards are tossed towards the middle of the table. Otherwise (out, a new hand) they are just taken away
     const cards = [...el.cards.children];
     if (before !== 'back' || view.dealing || noMotion() || !cards.length) { el.cards.innerHTML = ''; return; }
     const from = center(el.cards);
@@ -197,7 +202,7 @@ function renderCards(el, i) {
   if (noMotion()) return;
   const cards = [...el.cards.children];
   if (view.dealing) {
-    // 发牌：从桌子中间一张张飞过来，从庄家下一位开始，转两圈
+    // Dealing: cards fly in one by one from the middle of the table, starting left of the button, two rounds
     const n = S.seats.length;
     const live = S.seats.filter((seat) => !seat.out).length;
     const order = S.seats.slice(0, n).map((_, k) => (S.button + 1 + k) % n).filter((k) => !S.seats[k].out).indexOf(i);
@@ -211,21 +216,21 @@ function renderCards(el, i) {
       ], { duration: DEAL_FLY * tempo(), delay: (round * live + order) * DEAL_GAP * tempo(), easing: EASE, fill: 'backwards' });
     });
   } else if (before === 'back') {
-    // 摊牌：背面翻成正面
+    // Showdown: face-down cards flip face up
     cards.forEach((card, k) => card.animate(
       [{ transform: 'rotateY(90deg)' }, { transform: 'none' }],
       { duration: 240 * tempo(), delay: k * 90 * tempo(), easing: 'ease-out', fill: 'backwards' }));
   }
 }
 
-/** 发一圈牌一共要多久：发完再往下播，盲注不会和飞着的牌叠在一起。 */
+/** How long dealing one round takes: play on only after it, so the blinds do not overlap the flying cards. */
 function dealTime() {
   if (noMotion()) return 0;
   const live = S.seats.filter((seat) => !seat.out).length;
   return (2 * live * DEAL_GAP + DEAL_FLY) * tempo();
 }
 
-/** 筹码数变了：数字滚过去，不是跳过去。 */
+/** The stack changed: the number rolls to the new value instead of jumping. */
 function renderStack(el, value) {
   if (el.stack === value) return;
   const from = el.stack;
@@ -242,7 +247,7 @@ function renderStack(el, value) {
   requestAnimationFrame(tick);
 }
 
-/** 面前的注：新下的从名牌那儿滑出来，加注的时候跳一下。 */
+/** The bet in front of a seat: a new one slides out from the name plate, a raise makes it pop. */
 function renderBet(el, value) {
   if (el.wager === value) return;
   const before = el.wager;
@@ -273,20 +278,20 @@ function renderSeats() {
     if (el.cls !== cls) el.root.className = el.cls = cls;
     const tags = [];
     if (!seat.out) {
-      if (i === S.button) tags.push('<span class="tag dealer">庄</span>');
-      if (i === S.sb_seat) tags.push('<span class="tag">小盲</span>');
-      if (i === S.bb_seat) tags.push('<span class="tag">大盲</span>');
+      if (i === S.button) tags.push('<span class="tag dealer">BTN</span>');
+      if (i === S.sb_seat) tags.push('<span class="tag">SB</span>');
+      if (i === S.bb_seat) tags.push('<span class="tag">BB</span>');
     }
     put(el.tags, tags.join(''));
     put(el.name, seat.name + (seat.style ? `<span>${seat.style}</span>` : ''));
     let said = view.said[i] || '';
-    if (seat.out) said = '出局';
+    if (seat.out) said = 'Out';
     else if (view.shown[i]) said = view.shown[i].made;
-    else if (folded) said = '弃牌';
-    else if (view.acting === i && i !== HUMAN) said = '<span class="dots" aria-label="在想"><i></i><i></i><i></i></span>'; // 又轮到他：上一次说的话让位
-    else if (allin && !said) said = '全下';
+    else if (folded) said = 'Folded';
+    else if (view.acting === i && i !== HUMAN) said = '<span class="dots" aria-label="thinking"><i></i><i></i><i></i></span>'; // his turn again: what he said last time makes way
+    else if (allin && !said) said = 'All-in';
     put(el.said, said);
-    // 分钱时先显示从池里拿到多少；这手牌结清以后换成每个人的净输赢
+    // During the payout show what each player takes from the pot; once the hand is settled, switch to net win or loss
     const net = view.settled ? S.result.deltas[i] : 0;
     let delta = '';
     if (net) delta = `<span class="delta ${net > 0 ? 'up' : 'down'}">${net > 0 ? '+' : '−'}${Math.abs(net)}</span>`;
@@ -299,7 +304,7 @@ function renderSeats() {
   view.dealing = false;
 }
 
-let boardShown = []; // 桌上五个位置现在各画着什么
+let boardShown = []; // what is drawn right now in each of the five places on the table
 
 function renderBoard() {
   const board = $('board');
@@ -314,20 +319,20 @@ function renderBoard() {
     boardShown[k] = code;
     board.children[k].outerHTML = code ? cardHtml(code) : '<span class="card slot"></span>';
     if (code && view.fresh.includes(code) && !noMotion()) {
-      // 翻牌三张一张接一张翻开
+      // The three flop cards turn over one after another
       board.children[k].animate(
         [{ transform: 'translateY(-0.5rem) rotateY(90deg)', opacity: 0.4 }, { transform: 'none', opacity: 1 }],
         { duration: 280 * tempo(), delay: turned * 110 * tempo(), easing: 'ease-out', fill: 'backwards' });
       turned += 1;
     }
   }
-  if (put($('pot'), `底池 <b>${T.pot}</b>`) && !noMotion()) {
+  if (put($('pot'), `Pot <b>${T.pot}</b>`) && !noMotion()) {
     $('pot').lastElementChild.animate([{ transform: 'scale(1.3)' }, { transform: 'none' }], { duration: 220, easing: 'ease-out' });
   }
   put($('banner'), view.banner.map((line) => `<div>${line}</div>`).join(''));
 }
 
-/** 一条街打完（或者有人赢了）：各人面前的注先收进底池。有东西要收就返回 true，播放的人等它飞完。 */
+/** A street is over (or someone has won): the bets in front of the seats go into the pot first. Returns true when there is something to sweep, and the caller waits for it to land. */
 function sweep(e) {
   if (!T || e.type === 'hand' || noMotion() || seatsOf !== games) return false;
   if (!e.table.bets.every((b) => b === 0)) return false;
@@ -345,11 +350,11 @@ function sweep(e) {
 
 function render() {
   if (!S) return;
-  // 随机抽的对手，风格要到这一局结束才知道
+  // Mystery opponents: their style is not known until this game is over
   const styles = S.seats.slice(1).map((seat) => seat.style);
-  const rivals = styles.every(Boolean) ? styles.join('、') : `${styles.length} 个对手`;
-  $('meta').textContent = `第 ${S.hand_no} 手 · 盲注 ${S.sb}/${S.bb} · 你 对 ${rivals}`;
-  renderBoard(); // 先画中间：发牌、收筹码的动画要量底池在哪
+  const rivals = styles.every(Boolean) ? styles.join(', ') : `${styles.length} opponent${styles.length > 1 ? 's' : ''}`;
+  $('meta').textContent = `Hand ${S.hand_no} · Blinds ${S.sb}/${S.bb} · You vs ${rivals}`;
+  renderBoard(); // draw the middle first: the dealing and chip-sweeping animations need to measure where the pot is
   renderSeats();
   view.fresh = [];
 }
@@ -359,19 +364,19 @@ function setStatus(text, error = false) {
   $('status').classList.toggle('error', error);
 }
 
-// ---- 你的操作 ----
+// ---- your controls ----
 
 function showActions() {
   const lg = S.legal;
   $('btn-next').hidden = true;
   $('actions').hidden = false;
   $('btn-fold').hidden = !lg.fold;
-  $('btn-call').innerHTML = `${lg.check ? '过牌' : `跟注 ${lg.call}${lg.call_allin ? '（全下）' : ''}`}<kbd>C</kbd>`;
+  $('btn-call').innerHTML = `${lg.check ? 'Check' : `Call ${lg.call}${lg.call_allin ? ' (all-in)' : ''}`}<kbd>C</kbd>`;
   const canRaise = lg.raise_max > 0;
   $('raise').hidden = !canRaise;
   $('btn-raise').hidden = !canRaise;
   if (canRaise) {
-    const fixed = lg.raise_min === lg.raise_max; // 只够全下：不用选数额
+    const fixed = lg.raise_min === lg.raise_max; // only enough for all-in: no amount to choose
     $('raise-range').hidden = fixed;
     $('raise-num').hidden = fixed;
     for (const input of [$('raise-range'), $('raise-num')]) {
@@ -384,10 +389,10 @@ function showActions() {
     const start = lg.presets.find((p) => p.key === 'half') || lg.presets[0];
     setRaise(start.to);
   }
-  setStatus('轮到你了');
+  setStatus('Your turn');
   $('controls').classList.add('live');
   sound.play('yourturn');
-  setTimeout(showHint, 0); // 先让按钮出来，再算提示（要模拟几千局）
+  setTimeout(showHint, 0); // show the buttons first, then work out the hint (it simulates a few thousand deals)
 }
 
 function setRaise(value) {
@@ -395,7 +400,7 @@ function setRaise(value) {
   const to = Math.max(lg.raise_min, Math.min(lg.raise_max, Math.round(Number(value) || 0)));
   $('raise-range').value = to;
   $('raise-num').value = to;
-  const word = to === lg.raise_max ? '全下' : lg.opening ? '下注' : '加注到';
+  const word = to === lg.raise_max ? 'All-in' : lg.opening ? 'Bet' : 'Raise to';
   $('btn-raise').innerHTML = `${word} ${to}<kbd>R</kbd>`;
   $('btn-raise').dataset.to = to;
 }
@@ -406,7 +411,7 @@ function hideActions() {
   $('btn-next').classList.remove('auto');
   $('over').hidden = true;
   $('controls').classList.remove('live');
-  setStatus(''); // “轮到你了”不能留到别人行动的时候
+  setStatus(''); // "Your turn" must not linger while someone else is acting
   clearHint();
 }
 
@@ -414,7 +419,7 @@ function act(action) {
   if (!S || ended || S.waiting !== 'you') return;
   const reply = call('act', action);
   if (!reply.ok) {
-    setStatus(reply.error, true); // 引擎给的中文原因，按钮留着让你重选
+    setStatus(reply.error, true); // the reason given by the engine; the buttons stay so you can choose again
     return;
   }
   hideActions();
@@ -428,7 +433,7 @@ $('raise-range').addEventListener('input', (e) => setRaise(e.target.value));
 $('raise-num').addEventListener('change', (e) => setRaise(e.target.value));
 $('raise-num').addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
-  setRaise(e.target.value); // 输完数字直接回车
+  setRaise(e.target.value); // type a number and just press Enter
   $('btn-raise').click();
 });
 $('presets').addEventListener('click', (e) => {
@@ -443,38 +448,38 @@ function goNext() {
 
 $('btn-next').addEventListener('click', goNext);
 
-// ---- 自动发下一手 ----
+// ---- auto-deal the next hand ----
 
 let autoNext = localStorage.getItem('poker.auto') !== 'off';
-let nextTicket = 0; // 每安排一次加一：旧的等待醒来后发现对不上就不发牌
+let nextTicket = 0; // plus one per schedule: an old wait wakes up, sees a mismatch and does not deal
 
-/** 一手打完后等一小会儿自动发下一手；等的时候按钮上有一条进度，点它或按空格可以马上发。 */
+/** After a hand, wait a moment and deal the next one; the button shows a progress bar meanwhile, click it or press Space to deal now. */
 async function scheduleNext() {
   const button = $('btn-next');
   button.classList.remove('auto');
   nextTicket += 1;
-  // 你输光了要先决定买不买，这时不自动往下走
+  // When you are out of chips you first decide whether to rebuy, so nothing moves on automatically
   if (!autoNext || !S || ended || S.waiting !== 'next_hand' || S.busted) return;
   const reply = S;
   const ticket = nextTicket;
   const wait = (reply.result.showdown ? NEXT_DELAY.showdown : NEXT_DELAY.fold) * speed;
   button.style.setProperty('--wait', `${wait}ms`);
-  void button.offsetWidth; // 让进度条的动画从头开始
+  void button.offsetWidth; // restart the progress bar animation from the beginning
   button.classList.add('auto');
   await sleep(wait);
   if (ticket !== nextTicket || S !== reply || !autoNext) return;
   goNext();
 }
 
-// ---- 提示 ----
+// ---- hints ----
 
 let hintOn = localStorage.getItem('poker.hint') !== 'off';
 const pct = (x) => `${Math.round(x * 100)}%`;
 
 function clearHint() {
-  $('btn-hint').textContent = hintOn ? '关掉' : '打开';
+  $('btn-hint').textContent = hintOn ? 'Turn off' : 'Turn on';
   $('btn-hint').setAttribute('aria-pressed', String(hintOn));
-  $('hint').innerHTML = `<p class="muted">${hintOn ? '轮到你的时候，这里显示赔率、胜率和建议。' : '提示已关闭。'}</p>`;
+  $('hint').innerHTML = `<p class="muted">${hintOn ? 'When it is your turn, pot odds, equity and advice show up here.' : 'Hints are off.'}</p>`;
   $('hint-brief').textContent = '';
 }
 
@@ -485,53 +490,53 @@ function showHint() {
   const h = reply.hint;
   const facts = [];
   if (h.to_call) {
-    facts.push(['底池赔率', `${h.ratio.toFixed(1)} : 1 <small>底池 ${h.pot}，要跟 ${h.to_call}</small>`]);
-    facts.push(['至少需要', `${pct(h.need)} <small>胜率到这个数跟注才不亏</small>`]);
+    facts.push(['Pot odds', `${h.ratio.toFixed(1)} : 1 <small>pot ${h.pot}, ${h.to_call} to call</small>`]);
+    facts.push(['Need at least', `${pct(h.need)} <small>equity at which a call breaks even</small>`]);
   } else {
-    facts.push(['底池', `${h.pot} <small>没人下注，可以免费过牌</small>`]);
+    facts.push(['Pot', `${h.pot} <small>no bet yet, you can check for free</small>`]);
   }
-  facts.push(['估算胜率', pct(h.equity)]);
-  if (h.to_call) facts.push(['跟注期望', `${h.ev_call >= 0 ? '+' : '−'}${Math.abs(h.ev_call).toFixed(1)} <small>筹码，和弃牌比</small>`]);
-  facts.push(['现在的牌', h.made]);
+  facts.push(['Est. equity', pct(h.equity)]);
+  if (h.to_call) facts.push(['Call EV', `${h.ev_call >= 0 ? '+' : '−'}${Math.abs(h.ev_call).toFixed(1)} <small>chips, compared with folding</small>`]);
+  facts.push(['Your hand', h.made]);
   if (h.outs.length) {
-    const groups = h.outs.map((o) => `${o.name} ${o.count} 张`).join('、');
-    facts.push(['下一张', `${groups} <small>能改进，概率 ${pct(h.outs_chance)}</small>`]);
+    const groups = h.outs.map((o) => `${o.name} ×${o.count}`).join(', ');
+    facts.push(['Next card', `${groups} <small>cards that improve you, ${pct(h.outs_chance)} chance</small>`]);
   }
-  // 单挑时蓝图 AI 在这个局面各个动作打几成：它排在最前面；按赔率算的那条建议退到第二行
+  // Heads-up, the share of each action the Blueprint AI plays in this spot: it comes first; the advice worked out from pot odds moves to the second line
   const mix = h.blueprint && h.blueprint.mix;
   const top = mix && mix[0];
-  const odds = `胜率 ${pct(h.equity)}${h.to_call ? `，至少要 ${pct(h.need)}` : ''}`;
-  // 屏幕窄的时候提示面板在牌桌下面，操作栏里留一行最要紧的
-  $('hint-brief').innerHTML = top ? `蓝图 <b>${top.label}</b> ${pct(top.share)} · ${odds}` : `建议 <b>${h.advice}</b> · ${odds}`;
+  const odds = `equity ${pct(h.equity)}${h.to_call ? `, need ${pct(h.need)}` : ''}`;
+  // On a narrow screen the hint panel sits below the table, so the action bar keeps one line with the essentials
+  $('hint-brief').innerHTML = top ? `Blueprint <b>${top.label}</b> ${pct(top.share)} · ${odds}` : `Advice <b>${h.advice}</b> · ${odds}`;
   let head = `<p class="advice"><b>${h.advice}</b><span>${h.reason}</span></p>`;
   let tail = '';
   if (top) {
     const rows = mix.map((m) => {
-      const pick = m.kind === 'raise' ? ` data-to="${m.amount}" title="点一下把数额调到 ${m.amount}"` : '';
+      const pick = m.kind === 'raise' ? ` data-to="${m.amount}" title="Click to set the amount to ${m.amount}"` : '';
       return `<div class="mix-row"${pick}><span>${m.label}</span><span class="mix-bar"><i style="width:${m.share * 100}%"></i></span><span>${pct(m.share)}</span></div>`;
     }).join('');
-    head = `<p class="advice"><b>${top.label}</b><span>蓝图 AI 在这个局面 ${pct(top.share)} 的时候这么打</span></p>
+    head = `<p class="advice"><b>${top.label}</b><span>The Blueprint AI plays this ${pct(top.share)} of the time in this spot</span></p>
       <div class="mix">${rows}</div>
-      <p class="second">只看赔率的话：<b>${h.advice}</b>。${h.reason}</p>`;
-    tail = '<p class="hint-note">蓝图是自己和自己打牌练出来的，按比例随机出牌：照着比例混着打，对手才摸不准你。它只认识满池和全下两种加注。</p>';
+      <p class="second">Going by pot odds alone: <b>${h.advice}</b>. ${h.reason}</p>`;
+    tail = '<p class="hint-note">The blueprint was trained by playing against itself and picks its actions at random in these proportions: mix your play the same way and opponents cannot read you. The only raises it knows are pot and all-in.</p>';
   } else if (h.blueprint) {
-    const why = { table: '蓝图 AI 只练过单挑，多人桌的建议是按赔率算的。',
-      off_tree: '这手牌的打法超出了蓝图 AI 练过的范围（比如一条街里加注太多次），这次的建议是按赔率算的。',
-      unseen: '蓝图 AI 训练时没走到过这个局面，这次的建议是按赔率算的。' }[h.blueprint.why];
+    const why = { table: 'The Blueprint AI only trained heads-up; at a multi-player table the advice is worked out from pot odds.',
+      off_tree: 'This hand has gone beyond what the Blueprint AI trained on (for example too many raises on one street), so this advice is worked out from pot odds.',
+      unseen: 'The Blueprint AI never reached this spot in training, so this advice is worked out from pot odds.' }[h.blueprint.why];
     tail = why ? `<p class="hint-note">${why}</p>` : '';
   }
   const short = h.to_call > 0 && h.equity < h.need;
-  const need = h.to_call ? `<div class="need" style="left:${h.need * 100}%" data-label="至少 ${pct(h.need)}"></div>` : '';
+  const need = h.to_call ? `<div class="need" style="left:${h.need * 100}%" data-label="min ${pct(h.need)}"></div>` : '';
   $('hint').innerHTML = `
     ${head}
-    <div class="meter" title="估算胜率 ${pct(h.equity)}">
+    <div class="meter" title="Estimated equity ${pct(h.equity)}">
       <div class="fill ${short ? 'short' : ''}" style="width:${h.equity * 100}%"></div>${need}
     </div>
     <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
-    <p class="hint-note">胜率是${h.assume}模拟出来的；对手下重注时，实际会比这个数低。</p>${tail}`;
+    <p class="hint-note">Equity is simulated ${h.assume}; when an opponent bets big, the real number is lower.</p>${tail}`;
 }
 
-// 点蓝图打法里的一行加注：把数额调过去（不替你出手）
+// Clicking a raise row in the blueprint's mix sets the amount to it (it does not act for you)
 $('hint').addEventListener('click', (e) => {
   const row = e.target.closest('.mix-row[data-to]');
   if (row && S && S.waiting === 'you' && !$('raise').hidden && S.legal.raise_min < S.legal.raise_max) setRaise(row.dataset.to);
@@ -544,7 +549,7 @@ $('btn-hint').addEventListener('click', () => {
   showHint();
 });
 
-// ---- 本手记录 ----
+// ---- hand log ----
 
 const inlineCards = (codes) => codes.map((c) => {
   const red = c[1] === 'h' || c[1] === 'd' ? 'red' : '';
@@ -563,29 +568,29 @@ function logEvent(e) {
   if (e.type === 'hand') {
     $('log').innerHTML = '';
     logLine(e.text, 'head');
-    logLine(`你的底牌 ${inlineCards(S.hole)}`, 'me');
+    logLine(`Your hole cards ${inlineCards(S.hole)}`, 'me');
   } else if (e.type === 'street') {
-    logLine(`${e.name} ${inlineCards(e.board)} 底池 ${e.pot}`, 'head');
+    logLine(`${e.name} ${inlineCards(e.board)} Pot ${e.pot}`, 'head');
   } else if (e.type === 'showdown') {
-    logLine('摊牌', 'head');
+    logLine('Showdown', 'head');
     for (const h of e.hands) logLine(`${S.seats[h.seat].name} ${inlineCards(h.cards)} ${h.made}`, h.seat === HUMAN ? 'me' : '');
   } else {
     logLine(e.text, e.seat === HUMAN ? 'me' : '');
   }
 }
 
-// ---- 播放 ----
+// ---- playback ----
 
-/** 这个事件配哪个声音（没有就不出声）。 */
+/** Which sound goes with this event (none means silence). */
 function soundFor(e) {
   if (e.type === 'hand') return 'deal';
   if (e.type === 'action') return e.allin ? 'allin' : e.kind; // fold / check / call / raise
   if (e.type === 'street') return e.cards.length > 1 ? 'flop' : 'turn';
   if (e.type === 'win') return e.winners.some((w) => w.seat === HUMAN) ? 'win' : 'lose';
-  return e.type; // blind / showdown / rebuy；退款没有声音
+  return e.type; // blind / showdown / rebuy; a refund has no sound
 }
 
-/** 把一个事件画到桌上，并记进本手记录。 */
+/** Draw one event on the table and add it to the hand log. */
 function applyEvent(e) {
   T = e.table;
   logEvent(e);
@@ -594,7 +599,7 @@ function applyEvent(e) {
     resetView();
     view.dealing = true;
   } else if (e.type === 'rebuy') {
-    view.said[e.seat] = '再买入';
+    view.said[e.seat] = 'Rebuy';
   } else if (e.type === 'action') {
     view.said[e.seat] = e.said;
     view.acting = null;
@@ -606,14 +611,14 @@ function applyEvent(e) {
   } else if (e.type === 'win') {
     for (const w of e.winners) {
       view.won[w.seat] = (view.won[w.seat] || 0) + w.amount;
-      if (seatEls[w.seat] && seatsOf === games) fly(`+${w.amount}`, center($('pot')), center(seatEls[w.seat].plate)); // 底池推给赢家
+      if (seatEls[w.seat] && seatsOf === games) fly(`+${w.amount}`, center($('pot')), center(seatEls[w.seat].plate)); // the pot is pushed to the winner
     }
     const made = e.winners.map((w) => view.shown[w.seat]?.made).filter(Boolean)[0];
-    view.banner.push(made ? `${e.text}（${made}）` : e.text);
+    view.banner.push(made ? `${e.text} (${made})` : e.text);
   }
 }
 
-/** 显示一次回复：把新事件按节奏播一遍，然后按 waiting 决定下一步。 */
+/** Show one reply: play its new events at pace, then let waiting decide the next step. */
 async function show(reply) {
   const mine = playing;
   if (!reply.ok) {
@@ -621,7 +626,7 @@ async function show(reply) {
     return;
   }
   S = reply;
-  if (reply.events.length) setStatus(''); // “某某在想…”到他行动为止，不留到发下一张牌的时候
+  if (reply.events.length) setStatus(''); // "So-and-so is thinking…" lasts until they act, not until the next card is dealt
   for (const e of reply.events) {
     if (DELAY[e.type]) await pause(e.type);
     if (mine !== playing) return;
@@ -640,7 +645,7 @@ async function show(reply) {
   if (reply.waiting === 'bot') {
     view.acting = reply.to_act;
     render();
-    setStatus(`${reply.seats[reply.to_act].name} 在想…`);
+    setStatus(`${reply.seats[reply.to_act].name} is thinking…`);
     await pause('think');
     if (mine !== playing) return;
     show(call('step'));
@@ -652,14 +657,14 @@ async function show(reply) {
     view.acting = null;
     view.settled = true;
     render();
-    setStatus(reply.game_over ? `${reply.result.text}。${reply.game_over.text}` : `${reply.result.text}。`);
+    setStatus(reply.game_over ? `${reply.result.text}. ${reply.game_over.text}` : `${reply.result.text}.`);
     logLine(reply.result.text, 'result');
     $('btn-next').hidden = reply.waiting !== 'next_hand';
-    $('btn-next').innerHTML = `${reply.busted ? `再买入 ${reply.config.stack}，继续` : '下一手'}<kbd>空格</kbd>`;
-    if (reply.busted) setStatus(`${reply.result.text}。你的筹码输光了，可以再买入一手。`);
+    $('btn-next').innerHTML = `${reply.busted ? `Rebuy ${reply.config.stack} and continue` : 'Next hand'}<kbd>Space</kbd>`;
+    if (reply.busted) setStatus(`${reply.result.text}. You are out of chips; you can rebuy.`);
     scheduleNext();
     if (reply.game_over) {
-      // 有人输光了：这一局到此为止。先让你看一眼最后这手牌，再弹出战绩
+      // Someone is out of chips: the game ends here. Let you look at the last hand first, then pop up the results
       logLine(reply.game_over.text, 'result');
       $('over').hidden = false;
       await sleep(900);
@@ -668,7 +673,7 @@ async function show(reply) {
   }
 }
 
-// ---- 开局、重来、结束 ----
+// ---- start, restart, end ----
 
 function newGame() {
   const reply = call('new_game', config);
@@ -687,17 +692,17 @@ function newGame() {
 
 function endGame() {
   if (!S || ended) return;
-  const reply = call('end'); // Python 那边也记下“结束了”，并把随机抽的对手风格公布出来
+  const reply = call('end'); // the Python side also records "ended" and reveals the mystery opponents' styles
   if (!reply.ok) return;
-  playing += 1; // 还在等的停顿醒来后自己退出
+  playing += 1; // pauses still waiting will quit by themselves when they wake up
   ended = true;
   S = reply;
   view.acting = null;
   hideActions();
   render();
-  setStatus('这一局已经结束。');
+  setStatus('This game is over.');
   $('over').hidden = false;
-  openSummary('这一局的战绩', reply.stats);
+  openSummary('Results for this game', reply.stats);
 }
 
 const signed = (x, digits = 0) => (x ? `${x > 0 ? '+' : '−'}${Math.abs(x).toFixed(digits)}` : '0');
@@ -705,25 +710,25 @@ const signed = (x, digits = 0) => (x ? `${x > 0 ? '+' : '−'}${Math.abs(x).toFi
 function openSummary(title, st) {
   const cls = st.net > 0 ? 'up' : st.net < 0 ? 'down' : '';
   const rows = [
-    ['手数', `打了 ${st.hands} 手，赢了 ${st.won} 手`],
-    ['最大底池', st.biggest],
-    ['筹码', `${st.buyins > 1 ? `买入 ${st.buyins} 次共 ${st.paid}` : st.start} → ${st.now} <span class="${cls}">${signed(st.net)}</span>`],
-    ['合大盲', `${signed(st.net_bb, 1)} 个`],
+    ['Hands', `Played ${st.hands}, won ${st.won}`],
+    ['Biggest pot', st.biggest],
+    ['Chips', `${st.buyins > 1 ? `${st.buyins} buy-ins, ${st.paid} in total` : st.start} → ${st.now} <span class="${cls}">${signed(st.net)}</span>`],
+    ['In big blinds', `${signed(st.net_bb, 1)} bb`],
   ];
-  // 一局结束了，随机抽的对手到这时才知道是什么风格
+  // The game is over; only now do we learn the mystery opponents' styles
   const rivals = S.seats.slice(1);
   if (rivals.every((seat) => seat.style)) {
-    rows.unshift(['对手', rivals.map((seat) => (rivals.length > 1 ? `${seat.name} ${seat.style}` : seat.style)).join('、')]);
+    rows.unshift(['Opponents', rivals.map((seat) => (rivals.length > 1 ? `${seat.name}: ${seat.style}` : seat.style)).join(', ')]);
   }
-  // 手数太少时“每百手”没有意义，Python 那边 20 手以后才给这个数
-  if (st.bb100 !== null) rows.push(['每百手', `${signed(st.bb100)} 个大盲`]);
+  // With too few hands "per 100 hands" means nothing; the Python side only gives this number after 20 hands
+  if (st.bb100 !== null) rows.push(['Per 100 hands', `${signed(st.bb100)} bb`]);
   $('summary-title').textContent = title;
   $('summary-body').innerHTML = `<dl class="stats">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
   $('summary').hidden = false;
   $('summary-again').focus();
 }
 
-/** 第一下只是把按钮变成“确认…？”，三秒内再点一下才真的执行：免得手滑丢掉打到一半的牌。 */
+/** The first click only turns the button into "Confirm …?"; it runs only on a second click within three seconds, so a slip does not throw away a hand in progress. */
 function confirmButton(button, run) {
   const label = button.textContent;
   let timer = null;
@@ -734,7 +739,7 @@ function confirmButton(button, run) {
   };
   button.addEventListener('click', () => {
     if (timer === null) {
-      button.textContent = `确认${label}？`;
+      button.textContent = `Confirm ${label.toLowerCase()}?`;
       timer = setTimeout(disarm, 3000);
     } else {
       disarm();
@@ -749,10 +754,10 @@ $('btn-again').addEventListener('click', newGame);
 $('summary-again').addEventListener('click', newGame);
 $('btn-setup').addEventListener('click', openSetup);
 $('summary-setup').addEventListener('click', openSetup);
-$('btn-stats').addEventListener('click', () => openSummary('这一局的战绩', call('state').stats));
+$('btn-stats').addEventListener('click', () => openSummary('Results for this game', call('state').stats));
 $('summary-close').addEventListener('click', () => { $('summary').hidden = true; });
 
-// ---- 声音、自动发牌、节奏和快捷键 ----
+// ---- sound, auto-deal, pace and keyboard shortcuts ----
 
 function toggleButton(button, get, set) {
   const paint = () => button.setAttribute('aria-pressed', String(get()));
@@ -762,12 +767,12 @@ function toggleButton(button, get, set) {
 
 toggleButton($('btn-sound'), () => sound.on, (value) => {
   sound.on = value;
-  sound.play('call'); // 打开时响一声，让你知道音量
+  sound.play('call'); // play one sound when turned on, so you know the volume
 });
 toggleButton($('btn-auto'), () => autoNext, (value) => {
   autoNext = value;
   localStorage.setItem('poker.auto', value ? 'on' : 'off');
-  scheduleNext(); // 正停在一手牌结束的地方：打开就开始倒数，关掉就停下等你点
+  scheduleNext(); // if we are sitting at the end of a hand: turning it on starts the countdown, turning it off waits for your click
 });
 
 $('speed').value = String(speed);
@@ -781,7 +786,7 @@ const PRESET_KEYS = { m: 'min', h: 'half', p: 'pot', a: 'allin' };
 
 document.addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
-  if (!$('setup').hidden || !$('summary').hidden) return; // 表单和战绩开着的时候不抢键盘
+  if (!$('setup').hidden || !$('summary').hidden) return; // do not grab the keyboard while the form or the results are open
   if (e.target.closest('input[type="number"], select, textarea')) return;
   const key = e.key.toLowerCase();
   const visible = (id) => !$(id).hidden && !$(id).closest('[hidden]');
@@ -801,20 +806,20 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
 });
 
-// ---- 开局设置 ----
+// ---- game settings ----
 
-const OPTIONS = call('options'); // 能选哪些对手、默认值是什么，都由 Python 那边说了算
-const STACKS = [50, 100, 200];   // 起始筹码：多少个大盲
+const OPTIONS = call('options'); // which opponents can be picked and what the defaults are is up to the Python side
+const STACKS = [50, 100, 200];   // starting stack, in big blinds
 const BLINDS = [[1, 2], [5, 10], [25, 50]];
-const CHOICES = [OPTIONS.mystery, ...OPTIONS.opponents]; // “随机”排第一个，也是默认的
-const SAVED = 'poker.config.v2'; // v2：默认对手改成了“随机”，旧版存下来的设置不再沿用
-let draft = null;                // 表单里正在改的设置：{bots, stackBB, blind, rebuy}
+const CHOICES = [OPTIONS.mystery, ...OPTIONS.opponents]; // "Mystery" comes first and is also the default
+const SAVED = 'poker.config.v2'; // v2: the default opponent became "Mystery", so settings saved by the old version are not reused
+let draft = null;                // the settings being edited in the form: {bots, stackBB, blind, rebuy}
 
 function loadConfig() {
   try {
     const saved = JSON.parse(localStorage.getItem(SAVED));
     if (saved && Array.isArray(saved.bots)) return saved;
-  } catch { /* 存坏了就用默认值 */ }
+  } catch { /* if the saved value is broken, use the defaults */ }
   return { ...OPTIONS.defaults };
 }
 
@@ -824,9 +829,9 @@ function openSetup() {
   const stackBB = from.stack / from.bb;
   draft = { bots: [...from.bots], stackBB: STACKS.includes(stackBB) ? stackBB : 100, blind: Math.max(blind, 0),
     rebuy: from.rebuy ?? OPTIONS.defaults.rebuy };
-  $('bots-detail').open = draft.bots.some((key) => key !== OPTIONS.mystery.key); // 上次自己挑过风格：直接展开
+  $('bots-detail').open = draft.bots.some((key) => key !== OPTIONS.mystery.key); // styles were hand-picked last time: open it straight away
   $('setup-error').textContent = '';
-  $('setup-cancel').hidden = !S; // 还没开过局：只能开始，没有“取消”
+  $('setup-cancel').hidden = !S; // no game yet: you can only start, there is no "Cancel"
   $('summary').hidden = true;
   renderSetup();
   $('setup').hidden = false;
@@ -834,29 +839,29 @@ function openSetup() {
 
 function renderSetup() {
   const n = draft.bots.length;
-  if (n > 1) draft.bots = draft.bots.map((k) => (k === 'a' ? OPTIONS.mystery.key : k)); // 蓝图 AI 只会单挑
+  if (n > 1) draft.bots = draft.bots.map((k) => (k === 'a' ? OPTIONS.mystery.key : k)); // the Blueprint AI only plays heads-up
   const secret = draft.bots.filter((k) => k === OPTIONS.mystery.key).length;
   $('bots-count').textContent = n;
   $('bots-less').disabled = n <= 1;
   $('bots-more').disabled = n >= OPTIONS.max_bots;
-  $('bots-note').textContent = `${n === 1 ? '单挑' : `${n + 1} 人桌`} · ${
-    secret === n ? '风格随机，打完才公布' : secret ? `${secret} 个风格随机` : '风格都是你挑的'}`;
+  $('bots-note').textContent = `${n === 1 ? 'Heads-up' : `${n + 1}-player table`} · ${
+    secret === n ? 'random styles, revealed at the end' : secret ? `${secret} with a random style` : 'every style picked by you'}`;
   $('rebuy').checked = draft.rebuy;
   $('bots').innerHTML = draft.bots.map((key, i) => {
     const choices = CHOICES.map((o) => {
       const off = o.heads_up_only && n > 1;
-      return `<option value="${o.key}" ${o.key === key ? 'selected' : ''} ${off ? 'disabled' : ''}>${o.name}${off ? '（只能单挑）' : ''}</option>`;
+      return `<option value="${o.key}" ${o.key === key ? 'selected' : ''} ${off ? 'disabled' : ''}>${o.name}${off ? ' (heads-up only)' : ''}</option>`;
     }).join('');
     const about = CHOICES.find((o) => o.key === key).about;
     return `<div class="bot-row">
-      <label for="bot-${i}">${n === 1 ? '机器人' : `机器人${i + 1}`}</label>
+      <label for="bot-${i}">${n === 1 ? 'Bot' : `Bot ${i + 1}`}</label>
       <select id="bot-${i}" data-seat="${i}">${choices}</select>
       <small>${about}</small>
     </div>`;
   }).join('');
   const [, bb] = BLINDS[draft.blind];
   $('stack-choices').innerHTML = STACKS.map((x) => `<label><input type="radio" name="stack" value="${x}"
-    ${x === draft.stackBB ? 'checked' : ''}>${x * bb}（${x} 大盲）</label>`).join('');
+    ${x === draft.stackBB ? 'checked' : ''}>${x * bb} (${x} bb)</label>`).join('');
   $('blind-choices').innerHTML = BLINDS.map(([s, b], i) => `<label><input type="radio" name="blind" value="${i}"
     ${i === draft.blind ? 'checked' : ''}>${s} / ${b}</label>`).join('');
 }
@@ -876,14 +881,14 @@ $('setup-form').addEventListener('submit', (e) => {
   const [sb, bb] = BLINDS[draft.blind];
   const before = config;
   config = { bots: draft.bots, stack: draft.stackBB * bb, sb, bb, rebuy: draft.rebuy };
-  const error = newGame(); // 设置对不对由 Python 检查，不行就把原因写在表单里
+  const error = newGame(); // Python checks whether the settings are valid; if not, the reason is written into the form
   if (error) {
     config = before;
     $('setup-error').textContent = error;
   }
 });
 
-// 调试和自动检查用：在控制台里可以直接 poker.call('state')
+// For debugging and automated checks: in the console you can call poker.call('state') directly
 window.poker = { call, sound, get state() { return S; }, set speed(v) { speed = v; } };
 
 $('loading').hidden = true;

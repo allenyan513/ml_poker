@@ -1,15 +1,15 @@
-"""翻前的 169 类起手牌，和它们两两全下到底的胜率表。
+"""The 169 classes of preflop starting hands, and the table of their equity all-in against each other.
 
-52 张里取 2 张有 1326 种，但翻前花色本身没有大小，只有“是不是同花”有意义，
-所以可以无损地并成 169 类：13 种对子（AA）、78 种同花（AKs）、78 种不同花（AKo）。
-这是德州里第一种“牌的抽象”，而且一点信息都不丢。
+There are 1326 ways to pick 2 cards out of 52, but preflop the suits themselves have no order; only "suited or not" matters,
+so they merge into 169 classes with no loss: 13 pairs (AA), 78 suited (AKs), 78 offsuit (AKo).
+This is the first "card abstraction" in hold'em, and it loses no information at all.
 
-胜率表：A 类对 B 类、五张公共牌全发完，A 平均赢多少（平分算一半）。
-精确算要枚举每种对局的 171 万种公共牌，纯 Python 太慢，所以用真的比牌器做蒙特卡洛：
+Equity table: class A against class B with all five board cards dealt, how often A wins on average (a split counts as half).
+An exact answer means going through 1.71 million boards per matchup, too slow in pure Python, so it is Monte Carlo with the real hand evaluator:
 
-    uv run python -m holdem.preflop --build     # 重新生成 data/preflop_equity.json（10 核约 6 分钟）
+    uv run python -m holdem.preflop --build     # rebuild data/preflop_equity.json (about 6 minutes on 10 cores)
 
-表是算一次存下来的（进 git）；每格模拟 10 万次，误差约 0.15 个百分点。
+The table is computed once and saved (it is in git); 100,000 simulations per cell, error about 0.15 percentage points.
 """
 
 from __future__ import annotations
@@ -35,12 +35,12 @@ def _names() -> list[str]:
     return out
 
 
-CLASSES = _names()                       # 169 个名字：AA、AKs、AKo、AQs……22
+CLASSES = _names()                       # 169 names: AA, AKs, AKo, AQs ... 22
 INDEX = {name: i for i, name in enumerate(CLASSES)}
 
 
 def hand_class(a: int, b: int) -> str:
-    """两张具体的牌 -> 它属于哪一类，比如 (A♠, K♠) -> 'AKs'。"""
+    """Two concrete cards -> the class they belong to, e.g. (A♠, K♠) -> 'AKs'."""
     ra, rb = a >> 2, b >> 2
     if ra == rb:
         return RANKS[ra] * 2
@@ -50,7 +50,7 @@ def hand_class(a: int, b: int) -> str:
 
 @lru_cache(maxsize=None)
 def combos(name: str) -> tuple[tuple[int, int], ...]:
-    """这一类包含哪些具体的两张牌：对子 6 种，同花 4 种，不同花 12 种。"""
+    """The concrete two-card hands in this class: 6 for a pair, 4 for suited, 12 for offsuit."""
     hi, lo = RANKS.index(name[0]), RANKS.index(name[1])
     out = []
     for s1 in range(4):
@@ -64,12 +64,12 @@ def combos(name: str) -> tuple[tuple[int, int], ...]:
 
 
 def matchups(a: str, b: str) -> list[tuple[tuple[int, int], tuple[int, int]]]:
-    """A 类和 B 类同时出现时，所有不撞牌的具体对局。"""
+    """All concrete matchups of class A against class B that share no card."""
     return [(x, y) for x in combos(a) for y in combos(b) if not set(x) & set(y)]
 
 
 def simulate(a: str, b: str, samples: int, rng: random.Random) -> float:
-    """A 类对 B 类全下到底，A 的胜率。每种具体对局发同样多次公共牌。"""
+    """Class A all-in against class B: A's equity. Every concrete matchup gets the same number of boards."""
     games = matchups(a, b)
     per = -(-samples // len(games))
     won = 0.0
@@ -90,7 +90,7 @@ def _job(args) -> list[int]:
 
 
 def build(samples: int = 100_000, seed: int = 1, workers: int | None = None, path: Path = TABLE) -> None:
-    """把整张表算出来存成 JSON。equity 是上三角（i < j）按行排开的万分数；deals 是每对出现的次数。"""
+    """Compute the whole table and save it as JSON. equity is the upper triangle (i < j) row by row, in units of 1/10000; deals is how many ways each pair comes up."""
     from multiprocessing import Pool
 
     with Pool(workers) as pool:
@@ -103,8 +103,8 @@ def build(samples: int = 100_000, seed: int = 1, workers: int | None = None, pat
 
 @lru_cache(maxsize=1)
 def load(path: Path = TABLE) -> tuple[list[list[float]], list[list[int]]]:
-    """读表。返回 (equity, deals)，都是 169×169：
-    equity[i][j] = i 类对 j 类的胜率；deals[i][j] = 这一对有多少种具体发法（总数 1326×1225）。"""
+    """Read the table. Returns (equity, deals), both 169×169:
+    equity[i][j] = equity of class i against class j; deals[i][j] = number of concrete deals for that pair (1326×1225 in total)."""
     raw = json.loads(path.read_text(encoding="utf-8"))
     assert raw["classes"] == CLASSES
     equity = [[0.5] * 169 for _ in range(169)]
@@ -122,21 +122,21 @@ def main(argv=None) -> None:
     import argparse
     import time
 
-    parser = argparse.ArgumentParser(prog="preflop", description="翻前 169 类起手牌的胜率表")
-    parser.add_argument("--build", action="store_true", help="重新用蒙特卡洛生成整张表")
-    parser.add_argument("--samples", type=int, default=100_000, help="每一对模拟多少次（默认 10 万）")
+    parser = argparse.ArgumentParser(prog="preflop", description="Equity table for the 169 classes of preflop starting hands")
+    parser.add_argument("--build", action="store_true", help="rebuild the whole table with Monte Carlo")
+    parser.add_argument("--samples", type=int, default=100_000, help="simulations per pair (default 100,000)")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("hands", nargs="*", help="两类牌，比如 AKs QQ：查它们对打的胜率")
+    parser.add_argument("hands", nargs="*", help="two classes, e.g. AKs QQ: look up their equity against each other")
     args = parser.parse_args(argv)
     if args.build:
         started = time.time()
         build(args.samples, args.seed)
-        print(f"生成完毕，用时 {time.time() - started:.0f} 秒：{TABLE}")
+        print(f"Done in {time.time() - started:.0f} s: {TABLE}")
         return
     if len(args.hands) == 2:
         a, b = args.hands
         equity, deals = load()
-        print(f"{a} 对 {b}：{a} 的胜率 {equity[INDEX[a]][INDEX[b]]:.1%}（{deals[INDEX[a]][INDEX[b]]} 种具体对局）")
+        print(f"{a} vs {b}: {a} has {equity[INDEX[a]][INDEX[b]]:.1%} equity ({deals[INDEX[a]][INDEX[b]]} concrete matchups)")
         return
     parser.print_help()
 

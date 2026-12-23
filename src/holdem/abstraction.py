@@ -1,25 +1,32 @@
-"""牌的抽象：把“看起来不同、打起来差不多”的牌并成一档，让决策点少到训练得动。
+"""Card abstraction: merge cards that "look different but play about the same" into one bucket, so that
+there are few enough infosets to train.
 
-翻前不用并：1326 种起手牌本来就只有 169 类（preflop.py），一点信息都不丢。
-翻牌后按“牌力”分档。牌力 = 对一个拿随机两张牌的对手、把没发的公共牌随机发完，自己的胜率（平分算一半）。
-把所有可能的牌按牌力从低到高排队，切成人数相等的 k 档：第 0 档是最差的 1/k，第 k-1 档是最好的 1/k。
-决策点里不再写具体的牌，只写“第几档”：`b7:pc/xh` = 这条街我的牌在第 7 档，动作串是 pc/xh。
+Preflop needs no merging: the 1326 starting hands are only 169 classes anyway (preflop.py), with no loss at all.
+After the flop, cards are bucketed by hand strength. Hand strength = your equity against an opponent holding
+two random cards, with the missing board cards dealt at random (a tie counts as half).
+Line up all possible cards from weakest to strongest and cut the line into k buckets of equal size: bucket 0
+is the worst 1/k, bucket k-1 is the best 1/k. An infoset (decision point) no longer spells out the cards, only
+the bucket: `b7:pc/xh` = on this street my cards are in bucket 7 and the action string is pc/xh.
 
-每条街重新分档，而且只记当前这条街的档（不记上一条街是第几档）。
+Each street is bucketed afresh, and only the current street's bucket is kept (not the previous street's).
 
-三样东西：
+Three things:
 
-- strength(hole, board)：牌力。河牌把对手的 990 种牌全部比一遍（精确）；翻牌、转牌抽样估算。
-- 分档线（data/strength_cuts.json，进了 git）：每条街牌力的 999 个千分位点。有了它，任何一手牌都能直接查到第几档。
-- 牌池 Pool（data/deal_pool.bin，不进 git）：预先发好的一大批牌，每手牌两个人三条街的牌力都算好了。
-  算一次牌力要 1～3 毫秒，比训练一轮还慢几倍，所以不能边训练边算：先花几分钟把牌池算好，训练时从里面抽。
+- strength(hole, board): hand strength. On the river all 990 opponent hands are compared (exact); on the flop
+  and turn it is estimated by sampling.
+- Cut lines (data/strength_cuts.json, in git): the 999 permille points of hand strength on each street.
+  With them, the bucket of any hand can be looked up directly.
+- The deal pool, Pool (data/deal_pool.bin, not in git): a large batch of deals made in advance, with the
+  hand strength of both players on all three streets already worked out. One hand strength takes 1-3 ms,
+  several times slower than a training iteration, so it cannot be computed while training: spend a few
+  minutes building the pool first, then draw from it during training.
 
-Abstracted 是接上了分档的缩小版德州，还是 toy/base.py 那个接口。
+Abstracted is the scaled-down hold'em with buckets plugged in, still the toy/base.py interface.
 
-    uv run buckets                       # 分档线、每档长什么样、决策点从多少降到多少
-    uv run buckets --hand "As Kd" "Ah 7c 2d"    # 一手牌的牌力和档
-    uv run buckets --build 400000        # 重新发牌池、重新定分档线（10 个核约 5 分钟）
-    uv run buckets --try 30              # 在小的下注方案上试训 30 秒，看不同档学到的打法
+    uv run buckets                       # cut lines, what each bucket looks like, how far the infoset count drops
+    uv run buckets --hand "As Kd" "Ah 7c 2d"    # hand strength and bucket of one hand
+    uv run buckets --build 400000        # deal a new pool and set new cut lines (about 5 minutes on 10 cores)
+    uv run buckets --try 30              # trial-train 30 seconds on a small betting scheme, see what each bucket learns
 """
 
 from __future__ import annotations
@@ -36,19 +43,19 @@ from .cards import evaluate, pretty
 from .hunl import HeadsUp, describe_rules
 from .preflop import CLASSES, INDEX, hand_class
 
-SAMPLES = 500           # 翻牌、转牌估算牌力时抽多少次（误差约 0.5 / sqrt(次数) = 0.022）
-STREETS = ("翻牌", "转牌", "河牌")
+SAMPLES = 500           # samples per flop / turn strength estimate (error about 0.5 / sqrt(samples) = 0.022)
+STREETS = ("Flop", "Turn", "River")
 CUTS_FILE = Path(__file__).parent / "data" / "strength_cuts.json"
 _DECK = list(range(52))
 
 
 def strength(hole, board, samples: int = SAMPLES) -> float:
-    """对一个随机对手的胜率。同样的牌永远得到同样的数（抽样的种子由牌决定）。"""
+    """Equity against a random opponent. The same cards always give the same number (the cards set the sampling seed)."""
     hole, board = list(hole), list(board)
     seen = set(hole) | set(board)
     deck = [c for c in _DECK if c not in seen]
-    score = 0  # 赢一次 2 分，平一次 1 分
-    if len(board) == 5:  # 河牌：对手的 990 种牌全部比一遍
+    score = 0  # 2 points per win, 1 per tie
+    if len(board) == 5:  # river: compare against all 990 opponent hands
         mine = evaluate(hole + board)
         for i, a in enumerate(deck):
             for b in deck[i + 1:]:
@@ -75,7 +82,8 @@ def strength(hole, board, samples: int = SAMPLES) -> float:
 
 
 def strengths(deal, samples: int = SAMPLES) -> list[int]:
-    """一手发好的牌（9 张）里两个人三条街的牌力，单位万分之一：小盲的翻牌、转牌、河牌，然后大盲的。"""
+    """Hand strength of both players on all three streets of one deal (9 cards), in units of 1/10000:
+    the small blind's flop, turn, river, then the big blind's."""
     out = []
     for p in (0, 1):
         hole = deal[2 * p:2 * p + 2]
@@ -84,7 +92,7 @@ def strengths(deal, samples: int = SAMPLES) -> list[int]:
     return out
 
 
-# ---- 牌池 ----
+# ---- deal pool ----
 
 def _chunk(args) -> tuple[bytes, bytes]:
     seed, count, samples = args
@@ -98,7 +106,7 @@ def _chunk(args) -> tuple[bytes, bytes]:
 
 
 class Pool:
-    """预先发好的牌。cards 每手 9 个字节，values 每手 6 个牌力（万分之一）。"""
+    """Deals made in advance. cards is 9 bytes per deal, values is 6 hand strengths per deal (in 1/10000)."""
 
     def __init__(self, cards: bytes, values: array, samples: int, seed: int):
         self.cards, self.values, self.samples, self.seed = cards, values, samples, seed
@@ -115,7 +123,7 @@ class Pool:
             cards.extend(part[0])
             values.frombytes(part[1])
             if say and (done % 100 == 0 or done == len(jobs)):
-                say(f"  {len(cards) // 9:>9,} / {n:,} 手   {time.perf_counter() - started:5.0f} 秒")
+                say(f"  {len(cards) // 9:>9,} / {n:,} deals   {time.perf_counter() - started:5.0f} s")
 
         if workers == 1 or len(jobs) == 1:
             for i, job in enumerate(jobs, 1):
@@ -141,11 +149,12 @@ class Pool:
             values = array("H")
             values.frombytes(f.read())
         if len(values) != 6 * head["deals"]:
-            raise ValueError(f"牌池文件不完整：{path}")
+            raise ValueError(f"Deal pool file is incomplete: {path}")
         return cls(cards, values, head["samples"], head["seed"])
 
     def cuts(self) -> dict:
-        """每条街牌力的 999 个千分位点：把这条街所有的牌力排好队，第 i 个点左边正好是 i/1000 的牌。"""
+        """The 999 permille points of hand strength per street: sort all strengths on that street, and exactly
+        i/1000 of the hands lie to the left of point i."""
         streets = []
         for street in range(3):
             ordered = sorted(self.values[street::6]) + sorted(self.values[street + 3::6])
@@ -154,7 +163,8 @@ class Pool:
         return {"deals": self.n, "samples": self.samples, "seed": self.seed, "streets": streets}
 
     def table(self, buckets: "Buckets") -> bytes:
-        """训练用的表，每手牌 17 个字节：9 张牌，两人的翻前类别，小盲三条街的档，大盲三条街的档。"""
+        """The table used for training, 17 bytes per deal: 9 cards, both players' preflop classes, the small
+        blind's buckets on three streets, the big blind's buckets on three streets."""
         out = bytearray()
         cards, values = self.cards, self.values
         bounds = buckets.bounds
@@ -169,11 +179,11 @@ class Pool:
 
 
 def default_pool_path() -> Path:
-    root = Path(__file__).resolve().parents[2]  # 仓库根目录
+    root = Path(__file__).resolve().parents[2]  # repo root
     return (root if (root / "pyproject.toml").exists() else Path.cwd()) / "data" / "deal_pool.bin"
 
 
-# ---- 分档 ----
+# ---- buckets ----
 
 def load_cuts(path: Path = CUTS_FILE) -> dict:
     with open(path, encoding="utf-8") as f:
@@ -181,48 +191,49 @@ def load_cuts(path: Path = CUTS_FILE) -> dict:
 
 
 class Buckets:
-    """把牌力换成第几档。k 档人数相等：分档线取千分位点里的第 1/k、2/k…… 处。"""
+    """Turn hand strength into a bucket. k buckets of equal size: cut lines sit at 1/k, 2/k, ... of the permille points."""
 
     def __init__(self, k: int = 10, cuts: dict | None = None):
         if not 1 <= k <= 250:
-            raise ValueError("档数要在 1 到 250 之间")
+            raise ValueError("Number of buckets must be between 1 and 250")
         cuts = cuts or load_cuts()
         self.k = k
         self.samples = cuts["samples"]
         self.bounds = [[street[round(i * 1000 / k) - 1] for i in range(1, k)] for street in cuts["streets"]]
 
     def of(self, street: int, value: int) -> int:
-        """street 1 翻牌、2 转牌、3 河牌；value 是万分之一为单位的牌力。"""
+        """street 1 flop, 2 turn, 3 river; value is the hand strength in units of 1/10000."""
         return bisect_right(self.bounds[street - 1], value)
 
     def bucket(self, hole, board) -> int:
-        """现算一手牌在第几档（翻牌后才有档）。对局的时候用这个。"""
+        """Work out the bucket of a hand on the spot (buckets only exist after the flop). Used when playing."""
         return self.of(len(board) - 2, round(10000 * strength(hole, board, self.samples)))
 
     def span(self, street: int, b: int) -> tuple[float, float]:
-        """第 b 档的牌力范围。"""
+        """The hand strength range of bucket b."""
         bounds = self.bounds[street - 1]
         return (bounds[b - 1] / 10000 if b else 0.0, bounds[b] / 10000 if b < self.k - 1 else 1.0)
 
     def pack(self, deal) -> bytes:
-        """把一手现发的牌变成 Pool.table 里的一行（现算牌力，慢）。"""
+        """Turn a freshly dealt hand into one row of Pool.table (strengths computed on the spot, slow)."""
         values = strengths(deal, self.samples)
         row = [*deal, INDEX[hand_class(deal[0], deal[1])], INDEX[hand_class(deal[2], deal[3])]]
         return bytes(row + [self.of(j % 3 + 1, v) for j, v in enumerate(values)])
 
 
 class Abstracted(HeadsUp):
-    """缩小版单挑德州 + 牌的抽象。决策点：翻前 `AKs:动作串`，翻牌后 `b档:动作串`。
+    """Scaled-down heads-up hold'em + card abstraction. Infosets: preflop `AKs:actions`, after the flop `b<bucket>:actions`.
 
-    状态里的“牌”是 17 个字节（见 Pool.table）：档已经算好放在里面，训练时查一下就行。
-    给了牌池就从牌池里抽；没给就现发现算（每手几毫秒，只适合演示和对局）。
+    The "cards" in the state are 17 bytes (see Pool.table): the buckets are already in there, training just looks
+    them up. With a deal pool, deals are drawn from it; without one they are dealt and computed on the spot
+    (a few ms per hand, only good for demos and play).
     """
 
     def __init__(self, rules: Rules = Rules(), k: int = 10, pool: Pool | None = None, cuts: dict | None = None):
         super().__init__(rules)
         self.buckets = Buckets(k, cuts)
         self.k = k
-        self.title += f"，翻牌后每条街 {k} 档"
+        self.title += f", {k} buckets per street after the flop"
         self._rows = pool.table(self.buckets) if pool else None
         self._n = pool.n if pool else 0
         self._pre = [name + ":" for name in CLASSES]
@@ -241,12 +252,12 @@ class Abstracted(HeadsUp):
         return self._post[deal[10 + 3 * node.player + node.street]] + node.history
 
     def infoset_count(self) -> int:
-        """决策点一共有多少个：翻前每个下注局面 × 169 类，翻牌后每个下注局面 × k 档。"""
+        """Total number of infosets: preflop each betting state × 169 classes, after the flop each × k buckets."""
         d = Tree(self.rules).count()["decisions"]
         return d[0] * 169 + sum(d[1:]) * self.k
 
 
-# ---- 给人看的 ----
+# ---- for people to read ----
 
 def _show(cs) -> str:
     return " ".join(pretty(c) for c in cs)
@@ -255,19 +266,19 @@ def _show(cs) -> str:
 def show_summary(k: int, pool: Pool | None, say, cuts: dict | None = None) -> None:
     cuts = cuts or load_cuts()
     buckets = Buckets(k, cuts)
-    say(f"翻牌后每条街分 {k} 档，每档人数相等。牌力 = 对一个随机对手的胜率。")
-    say(f"分档线来自 {cuts['deals']:,} 手随机发的牌（每条街 {2 * cuts['deals']:,} 个牌力）。")
+    say(f"After the flop each street has {k} buckets of equal size. Hand strength = equity against a random opponent.")
+    say(f"Cut lines come from {cuts['deals']:,} random deals ({2 * cuts['deals']:,} hand strengths per street).")
     say()
-    say(f"  {'档':<4}" + "".join(f"{name + '的牌力':>16}" for name in STREETS))
+    say(f"  {'Bucket':<8}" + "".join(f"{name + ' strength':>19}" for name in STREETS))
     for b in range(k):
         cells = []
         for street in (1, 2, 3):
             lo, hi = buckets.span(street, b)
-            cells.append(f"{lo:>9.0%} ～ {hi:<4.0%}")
-        say(f"  b{b:<4}" + "".join(f"{c:>19}" for c in cells))
+            cells.append(f"{lo:>9.0%} - {hi:<4.0%}")
+        say(f"  b{b:<7}" + "".join(f"{c:>19}" for c in cells))
     if pool:
         say()
-        say("每档里随便挑两手牌看看（翻牌）：左边是底牌，右边是公共牌")
+        say("Two hands picked at random from each bucket (flop): hole cards on the left, board on the right")
         rng = random.Random(4)
         found: dict[int, list[str]] = {b: [] for b in range(k)}
         for _ in range(40 * k):
@@ -277,54 +288,55 @@ def show_summary(k: int, pool: Pool | None, say, cuts: dict | None = None) -> No
                 deal = pool.cards[9 * i:9 * i + 9]
                 found[b].append(f"{_show(deal[0:2])} | {_show(deal[4:7])}  {pool.values[6 * i] / 100:.0f}%")
         for b in range(k):
-            say(f"  b{b:<4}" + "      ".join(f"{text:<28}" for text in found[b]))
+            say(f"  b{b:<7}" + "      ".join(f"{text:<28}" for text in found[b]))
     say()
     rules = Rules()
     d = Tree(rules).count()["decisions"]
     from .hunl import CARD_STATES, _big
     exact = sum(n * c for n, c in zip(d, CARD_STATES))
-    say(f"决策点（下注方案 {rules.sizes}/{rules.cap}）：")
-    say(f"  不并牌            {_big(exact)}")
+    say(f"Infosets (betting scheme {rules.sizes}/{rules.cap}):")
+    say(f"  {'No merging':<26}{_big(exact)}")
     for kk in sorted({10, 20, 50, k}):
-        mark = "   ← 现在" if kk == k else ""
-        say(f"  每条街 {kk:>3} 档     {_big(d[0] * 169 + sum(d[1:]) * kk)}{mark}")
+        mark = "   ← now" if kk == k else ""
+        say(f"  {kk:>3} buckets per street    {_big(d[0] * 169 + sum(d[1:]) * kk)}{mark}")
 
 
 def show_hand(hole_text: str, board_text: str, k: int, say, cuts: dict | None = None) -> None:
     hole, board = parse_cards(hole_text), parse_cards(board_text)
     if len(hole) != 2 or len(board) not in (3, 4, 5) or len(set(hole + board)) != len(hole + board):
-        raise ValueError("要 2 张底牌和 3～5 张公共牌，不能有重复的牌")
+        raise ValueError("Need 2 hole cards and 3-5 board cards, with no card repeated")
     buckets = Buckets(k, cuts)
-    say(f"底牌 {_show(hole)}（翻前类别 {hand_class(*hole)}），公共牌 {_show(board)}")
+    say(f"Hole cards {_show(hole)} (preflop class {hand_class(*hole)}), board {_show(board)}")
     for shown in range(3, len(board) + 1):
         value = strength(hole, board[:shown], buckets.samples)
         b = buckets.of(shown - 2, round(10000 * value))
         lo, hi = buckets.span(shown - 2, b)
-        say(f"  {STREETS[shown - 3]} {_show(board[:shown]):<16} 牌力 {value:6.1%}   第 {b} 档（{k} 档里，范围 {lo:.0%}～{hi:.0%}）")
+        say(f"  {STREETS[shown - 3]:<5} {_show(board[:shown]):<16} strength {value:6.1%}   "
+            f"bucket {b} (of {k}, range {lo:.0%}-{hi:.0%})")
 
 
 def try_training(k: int, pool: Pool, seconds: float, seed: int, say, cuts: dict | None = None,
                  hands: int = 20000) -> dict:
-    """在很小的下注方案上试训一会儿：看决策点有没有被填满、不同档学到的打法像不像样。"""
+    """Trial-train briefly on a tiny betting scheme: are the infosets filled in, do the buckets learn sensible strategies."""
     import time
 
     from .toy.mccfr import MCCFR
 
     rules = Rules(sizes="p", cap=1)
     game = Abstracted(rules, k, pool, cuts)
-    say(f"试训：{game.title}")
-    say(f"决策点一共 {game.infoset_count():,} 个。训练 {seconds:g} 秒……")
+    say(f"Trial training: {game.title}")
+    say(f"{game.infoset_count():,} infosets in total. Training for {seconds:g} s...")
     solver = MCCFR(game, seed=seed)
     started = time.perf_counter()
     while time.perf_counter() - started < seconds:
         solver.run(200)
     spent = time.perf_counter() - started
     learned = solver.average()
-    say(f"  {solver.iterations:,} 轮（每秒 {solver.iterations / spent:,.0f} 轮），走到过 {len(learned):,} 个决策点"
-        f"（{len(learned) / game.infoset_count():.0%}）")
+    say(f"  {solver.iterations:,} iterations ({solver.iterations / spent:,.0f} per second), "
+        f"{len(learned):,} infosets reached ({len(learned) / game.infoset_count():.0%})")
     say()
-    say("河牌，前面一路过牌，底池 2 个大盲。学到的打法（每档一行）：")
-    say(f"  {'档':<5}{'大盲先行动：下注的比例':<22}{'小盲面对满池下注：跟注的比例'}")
+    say("River, checked all the way, pot 2 bb. The learned strategy (one row per bucket):")
+    say(f"  {'Bucket':<9}{'BB acts first: how often it bets':<34}{'SB facing a pot bet: how often it calls'}")
     bet, call = [], []
     for b in range(k):
         first = learned.get(f"b{b}:cx/xx/xx/", {})
@@ -336,18 +348,21 @@ def try_training(k: int, pool: Pool, seconds: float, seed: int, say, cuts: dict 
     rng = random.Random(seed + 1)
     total = 0.0
     for i in range(hands):
-        seat = i % 2  # 轮流坐小盲和大盲
+        seat = i % 2  # take turns in the small blind and the big blind
         total += play_hand(game, (learned, None) if seat == 0 else (None, learned), rng)[seat]
     say()
-    say(f"和乱打的对手打 {hands:,} 手（轮流坐两个位置）：平均每手赢 {total / hands:+.2f} 个大盲。")
+    say(f"{hands:,} hands against a random opponent (taking turns in both seats): "
+        f"wins {total / hands:+.2f} bb per hand on average.")
     return {"iterations": solver.iterations, "seen": len(learned), "total": game.infoset_count(),
             "bet": bet, "call": call, "edge": total / hands}
 
 
 def play_hand(game: HeadsUp, by_seat, rng: random.Random, deal=None) -> tuple[float, float]:
-    """两个策略各坐一个位置打一手。策略是 None，或者某个决策点它没见过，就在能做的动作里随便挑。
+    """Two strategies play one hand, one per seat. If a strategy is None, or has never seen an infoset,
+    it picks at random among the available actions.
 
-    策略里每个动作的数字是权重，不要求加起来等于 1。deal 可以指定发哪手牌（不给就抽一手）。
+    The number for each action in a strategy is a weight; they need not add up to 1. deal sets which deal
+    to play (one is drawn if not given).
     """
     s = game.next(game.root(), game.draw(game.root(), rng) if deal is None else deal)
     while not game.is_over(s):
@@ -366,15 +381,16 @@ def main(argv=None, out=None) -> None:
     import sys
 
     out = out or sys.stdout
-    parser = argparse.ArgumentParser(prog="buckets", description="牌的抽象：翻牌后按牌力分档")
-    parser.add_argument("-k", "--k", type=int, default=10, help="翻牌后每条街分几档（默认 10）")
-    parser.add_argument("--hand", nargs=2, metavar=("底牌", "公共牌"), help='一手牌的牌力和档，例如 --hand "As Kd" "Ah 7c 2d"')
-    parser.add_argument("--build", type=int, nargs="?", const=400_000, metavar="手数",
-                        help="重新发牌池、重新定分档线（默认 40 万手）")
-    parser.add_argument("--try", dest="seconds", type=float, nargs="?", const=30.0, metavar="秒",
-                        help="在小的下注方案上试训（默认 30 秒）")
-    parser.add_argument("--pool", type=Path, help="牌池文件（默认 data/deal_pool.bin）")
-    parser.add_argument("--cuts", type=Path, default=CUTS_FILE, help="分档线文件（默认用包里自带的）")
+    parser = argparse.ArgumentParser(prog="buckets", description="Card abstraction: bucket by hand strength after the flop")
+    parser.add_argument("-k", "--k", type=int, default=10, help="buckets per street after the flop (default 10)")
+    parser.add_argument("--hand", nargs=2, metavar=("HOLE", "BOARD"),
+                        help='hand strength and bucket of one hand, e.g. --hand "As Kd" "Ah 7c 2d"')
+    parser.add_argument("--build", type=int, nargs="?", const=400_000, metavar="DEALS",
+                        help="deal a new pool and set new cut lines (default 400,000 deals)")
+    parser.add_argument("--try", dest="seconds", type=float, nargs="?", const=30.0, metavar="SECONDS",
+                        help="trial-train on a small betting scheme (default 30 seconds)")
+    parser.add_argument("--pool", type=Path, help="deal pool file (default data/deal_pool.bin)")
+    parser.add_argument("--cuts", type=Path, default=CUTS_FILE, help="cut lines file (default: the one shipped in the package)")
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args(argv)
 
@@ -384,12 +400,12 @@ def main(argv=None, out=None) -> None:
     path = args.pool or default_pool_path()
     try:
         if args.build:
-            say(f"发 {args.build:,} 手牌，算每手牌两个人三条街的牌力：")
+            say(f"Dealing {args.build:,} deals and working out both players' hand strength on three streets for each:")
             pool = Pool.build(args.build, seed=args.seed, say=say)
             pool.save(path)
             with open(args.cuts, "w", encoding="utf-8") as f:
                 json.dump(pool.cuts(), f, separators=(",", ":"))
-            say(f"牌池存在 {path}，分档线存在 {args.cuts}")
+            say(f"Deal pool saved to {path}, cut lines saved to {args.cuts}")
             return
         cuts = load_cuts(args.cuts)
         if args.hand:
@@ -398,13 +414,13 @@ def main(argv=None, out=None) -> None:
         pool = Pool.load(path) if path.exists() else None
         if args.seconds is not None:
             if pool is None:
-                parser.error(f"没有牌池（{path}）。先运行 buckets --build")
+                parser.error(f"No deal pool ({path}). Run buckets --build first")
             try_training(args.k, pool, args.seconds, args.seed, say, cuts)
         else:
             show_summary(args.k, pool, say, cuts)
             if pool is None:
                 say()
-                say(f"（没有牌池 {path}，所以没有例子。运行 buckets --build 生成。）")
+                say(f"(No deal pool at {path}, so no sample hands. Run buckets --build to create one.)")
     except ValueError as err:
         parser.error(str(err))
 

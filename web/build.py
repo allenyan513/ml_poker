@@ -1,8 +1,9 @@
-"""把网页版打成一个可以直接上线的静态目录：uv run python -m web.build [--out dist]
+"""Build the web version into a static directory that can go live as is: uv run python -m web.build [--out dist]
 
-线上没有任何服务器逻辑。dist/ 里只有页面的几个文件，加上预先打好的 holdem.zip
-（本地开发时这个包是 web/server.py 现打的；两边用同一个 package_zip，所以线上和本地跑的是同一份代码）。
-部署：pnpm deploy:poker（先跑这个脚本，再 wrangler deploy -c apps/poker/wrangler.jsonc）。
+There is no server logic online. dist/ holds only the page's few files plus a pre-built holdem.zip
+(in local development web/server.py zips this package on the fly; both use the same package_zip, so the code
+that runs online is the code that runs locally).
+Deploy: pnpm deploy:poker (runs this script first, then wrangler deploy -c wrangler.jsonc).
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from pathlib import Path
 
 from .server import ROOT, package_zip
 
-PAGE = ("index.html", "main.js", "sound.js", "style.css")  # 页面自己的文件；新加了文件要记在这里
+PAGE = ("index.html", "main.js", "sound.js", "style.css")  # the page's own files; a newly added file must be listed here
 OUT = ROOT.parent / "dist"
 
 

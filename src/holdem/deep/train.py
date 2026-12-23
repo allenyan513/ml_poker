@@ -1,21 +1,21 @@
-"""第四阶段第 5 步：在德州上正式训练。牌不分档，下注还是那几种固定的尺寸。
+"""Phase 4, step 5: a proper training run on hold'em. Cards are not bucketed; betting still uses the few fixed sizes.
 
-算法没有新东西：cfr.py 的 DeepCFR（攒着问），hunl.py 的编码器和网络（看牌的半截先练好、冻住）。
-这里补的是“练得久”需要的三样：
+Nothing new in the algorithm: DeepCFR from cfr.py (batched asking), the encoder and network from hunl.py (card-reading half pre-trained and frozen).
+What this file adds are the three things "training for long" needs:
 
-    按时间训练、可以接着练   训练现场（三个样本池、遗憾网络、随机数状态）存在 checkpoint.pkl，
-                            下次从断的地方继续。
-    模型能存能取             平均打法的网络存成 policy.pt（自带下注方案和网络大小，读它不需要别的文件）；
-                            训练到 30 秒、1 分钟、2 分钟……各留一份快照。
-    量得出进步               曲线：每份快照和乱打的对手、和表格 AI 各打几万手。
-                            再加一把更严的尺子：专门练一个针对它的对手，看每手能被赢走多少。
+    Train by time, resumable    the training state (three sample pools, regret networks, random-number state) lives in checkpoint.pkl,
+                            and the next run continues from where it stopped.
+    Models save and load     the average-strategy network is saved as policy.pt (it carries its betting scheme and network size; loading needs no other file);
+                            a snapshot is kept at 30 seconds, 1 minute, 2 minutes... of training.
+    Progress is measurable   the curve: every snapshot plays tens of thousands of hands against random play and the tabular AI.
+                            Plus a stricter yardstick: train an exploiter against it and see how much it wins per hand.
 
-文件都在 data/models/<下注方案>-deep/ 下（不进版本库）。
+Files all live under data/models/<betting scheme>-deep/ (not in git).
 
-    uv run --group ml deep train              # 看练到哪了：训练表、曲线、翻前打法
-    uv run --group ml deep train 16           # 再练 16 分钟（接着上次的；加 --fresh 重新开始）
-    uv run --group ml deep train --curve      # 每份快照和乱打、和表格 AI 各打 2 万手
-    uv run --group ml deep train --exploit    # 练一个针对它的对手；同样的办法也量一下表格 AI
+    uv run --group ml deep train              # see how far training got: training table, curve, preflop strategy
+    uv run --group ml deep train 16           # train 16 more minutes (resuming; add --fresh to start over)
+    uv run --group ml deep train --curve      # every snapshot plays 20,000 hands each against random play and the tabular AI
+    uv run --group ml deep train --exploit    # train an exploiter against it; the tabular AI is measured the same way
 """
 
 from __future__ import annotations
@@ -38,10 +38,10 @@ from .cfr import DeepCFR, parameters
 from .hunl import (NetPlayer, StateEncoder, blueprint_for, duel, load_reader, raw_cards, raw_game, reader_path,
                    table_player, trainable)
 
-MARKS = (30, 60, 120, 240, 480, 960, 1920, 3840, 7680, 15360)   # 训练到这些秒数时各留一份快照
+MARKS = (30, 60, 120, 240, 480, 960, 1920, 3840, 7680, 15360)   # a snapshot is kept at each of these training seconds
 
-# 每一轮每个玩家抽样几次、遗憾网络每次从头练几步；打法网络练几步、每步看几个例子；每个样本池最多留多少例子。
-# 打法网络每步看的例子比遗憾网络（512 个）多得多：量出来这样它才学得准（数字见 README）
+# Traversals per player per iteration, from-scratch steps per regret-network training; policy-network steps and samples per step; max samples kept per pool.
+# The policy network sees far more samples per step than the regret network (512): measurements show it only learns accurately that way (numbers in the README)
 SETTINGS = {"traversals": 10_000, "steps": 2000, "policy_steps": 20_000, "policy_batch": 4096,
             "capacity": 1_000_000}
 
@@ -55,10 +55,10 @@ def default_dir(rules: Rules, folder: Path | None = None) -> Path:
     return (folder or models()) / tag(rules)
 
 
-# ---- 模型：存、取 ----
+# ---- Models: save and load ----
 
 def _write(path: Path, save) -> None:
-    """先写到旁边的临时文件再改名：写到一半被打断，原来的文件还在。"""
+    """Write to a temp file alongside, then rename: if interrupted halfway, the original file is still there."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     save(tmp)
@@ -75,7 +75,7 @@ def save_policy(path: Path, meta: dict, policy) -> None:
 
 
 def load_policy(path: Path) -> tuple[dict, NetPlayer]:
-    """读一个存下来的打法网络，返回（说明，能上桌的 NetPlayer）。网络多大、下注方案是什么，都写在文件里。"""
+    """Load a saved policy network; returns (meta, a NetPlayer ready for the table). Network size and betting scheme are all in the file."""
     saved = torch.load(path, weights_only=True)
     meta = saved["meta"]
     encoder = StateEncoder(Rules(sizes=meta["sizes"], cap=meta["cap"]), width=meta["width"], dim=meta["dim"])
@@ -84,17 +84,17 @@ def load_policy(path: Path) -> tuple[dict, NetPlayer]:
     return meta, NetPlayer(policy, encoder)
 
 
-# ---- 训练 ----
+# ---- Training ----
 
 class Trainer:
-    """按时间训练，随时能停，下次接着练。"""
+    """Train by time; can stop at any moment and resume next time."""
 
     def __init__(self, rules: Rules, folder: Path, reader: dict | None, seed: int = 1, **settings):
         self.rules, self.folder = rules, folder
         self.encoder = StateEncoder(rules, reader=reader)
         self._build(seed, {**SETTINGS, **settings})
-        self.elapsed = 0.0   # 训练了多少秒：只算抽样和训练遗憾网络，不算留快照
-        self.history: list[list] = []   # 每份快照一行：轮数、秒、遗憾样本数、打法样本数
+        self.elapsed = 0.0   # seconds trained: sampling and regret-network training only, not snapshots
+        self.history: list[list] = []   # one row per snapshot: iterations, seconds, regret samples, policy samples
 
     def _build(self, seed: int, settings: dict) -> None:
         self.seed, self.settings = seed, settings
@@ -109,7 +109,7 @@ class Trainer:
                 "seconds": round(self.elapsed, 1), "settings": self.settings, "history": self.history}
 
     def resume(self) -> bool:
-        """有上次的训练现场就读回来，返回 True。设置（每轮抽样几次等）以上次的为准。"""
+        """If a previous training state exists, load it and return True. Settings (traversals per iteration etc.) follow the previous run."""
         path = self.folder / "checkpoint.pkl"
         if not path.exists():
             return False
@@ -122,7 +122,7 @@ class Trainer:
         return True
 
     def snapshot(self) -> float:
-        """留一份快照：训练打法网络（所有轮次的平均打法），存模型，再存训练现场。返回花了多少秒。"""
+        """Keep a snapshot: train the policy network (average strategy over all iterations), save the model, then save the training state. Returns the seconds spent."""
         started = time.perf_counter()
         solver = self.solver
         policy = solver.average_net(self.settings["policy_steps"], self.settings["policy_batch"])
@@ -139,7 +139,7 @@ class Trainer:
         return time.perf_counter() - started
 
     def train(self, seconds: float, say=None, marks=MARKS) -> None:
-        """再训练 seconds 秒。到了 marks 里的时间点留快照，结束时也留一份。"""
+        """Train for seconds more seconds. A snapshot is kept at each time point in marks, and one at the end."""
         solver = self.solver
         stop = self.elapsed + seconds
         pending = [m for m in marks if self.elapsed < m < stop] + [stop]
@@ -151,13 +151,13 @@ class Trainer:
                 solver.step()
                 self.elapsed += time.perf_counter() - started
             if self.history and self.history[-1][0] == solver.iterations:
-                continue   # 上一份快照之后一轮都没练（两个时间点挨得太近），不用再留
+                continue   # not one iteration since the last snapshot (two time points too close); no need for another
             spent = self.snapshot()
             if say:
-                say(_row(self.history[-1], solver.traversals) + f"    （留快照 {spent:.0f} 秒）")
+                say(_row(self.history[-1], solver.traversals) + f"    (snapshot took {spent:.0f} s)")
 
 
-HEAD = f"  {'训练了':>7}{'轮数':>8}{'抽样次数':>10}{'遗憾样本':>12}{'打法样本':>12}"
+HEAD = f"  {'Trained':>9}{'Iter':>10}{'Traversals':>14}{'Regret samples':>16}{'Policy samples':>16}"
 
 
 def _row(line, traversals: int) -> str:
@@ -165,10 +165,10 @@ def _row(line, traversals: int) -> str:
     return f"  {_clock(secs):>9}{n:>10,}{n * traversals:>14,}{regrets:>16,}{played:>16,}"
 
 
-# ---- 量尺一：每份快照和乱打、和表格 AI 对打 ----
+# ---- Yardstick 1: every snapshot plays random play and the tabular AI ----
 
 def _arena(rules: Rules, pool_path: Path):
-    """对打用的桌子：牌里带着分档，表格 AI 和针对者查得到；网络只看真牌。"""
+    """The table for the matches: deals carry buckets, so the tabular AI and the exploiter can look them up; the network only sees real cards."""
     from ..abstraction import Abstracted, Pool
     return Abstracted(rules, 10, Pool.load(Path(pool_path)))
 
@@ -186,7 +186,7 @@ def _curve_job(args) -> list:
 
 
 def _map(job, jobs: list, workers: int | None) -> list:
-    """几件互不相干的事，分给几个进程同时做（workers=1 就在本进程里做）。"""
+    """A few unrelated jobs, spread over several processes at once (workers=1 does them in this process)."""
     if workers == 1 or len(jobs) < 2:
         return [job(j) for j in jobs]
     import multiprocessing as mp
@@ -196,10 +196,10 @@ def _map(job, jobs: list, workers: int | None) -> list:
 
 def curve(rules: Rules, folder: Path, pool_path: Path, deals: int, seed: int = 1, workers: int | None = None,
           say=None) -> dict:
-    """每份快照各打 deals 手（每手换位置打两遍）。结果存到 curve.json。"""
+    """Every snapshot plays deals hands (each deal twice with seats swapped). The result is saved to curve.json."""
     paths = sorted((folder / "snapshots").glob("*.pt"))
     if say:
-        say(f"{len(paths)} 份快照，各和乱打的对手、和表格 AI 打 {deals:,} 手（每手换位置打两遍）……")
+        say(f"{len(paths)} snapshots, each playing {deals:,} hands against random play and against the tabular AI (each deal twice with seats swapped)...")
     rows = _map(_curve_job, [(rules.sizes, rules.cap, str(pool_path), str(p), deals, seed) for p in paths], workers)
     result = {"deals": deals, "rows": rows}
     _write(folder / "curve.json", lambda tmp: tmp.write_text(json.dumps(result, indent=1), encoding="utf-8"))
@@ -209,13 +209,13 @@ def curve(rules: Rules, folder: Path, pool_path: Path, deals: int, seed: int = 1
 def show_curve(folder: Path, say) -> None:
     path = folder / "curve.json"
     if not path.exists():
-        say("还没有量过曲线。运行：pnpm poker:deep train --curve")
+        say("The curve has not been measured yet. Run: pnpm poker:deep train --curve")
         return
     saved = json.loads(path.read_text(encoding="utf-8"))
     rows = saved["rows"]
     rival = any(len(row) > 4 for row in rows)
-    say(f"曲线：每份快照打 {saved['deals']:,} 手，平均每手赢多少个大盲（± 是一个标准误差）。")
-    say(f"  {'训练了':>7}{'轮数':>8}    {'对乱打':<16}" + ("对表格 AI" if rival else ""))
+    say(f"Curve: every snapshot plays {saved['deals']:,} hands; average bb won per hand (± is one standard error).")
+    say(f"  {'Trained':>9}{'Iter':>10}    {'vs random':<19}" + ("vs tabular AI" if rival else ""))
     for row in rows:
         n, secs, easy, easy_error = row[:4]
         line = f"  {_clock(secs):>9}{n:>10,}    {f'{easy:+.2f} ±{easy_error:.2f}':<19}"
@@ -223,16 +223,16 @@ def show_curve(folder: Path, say) -> None:
             line += f"{row[4]:+.2f} ±{row[5]:.2f}  " + "█" * max(0, round(-20 * row[4]))
         say(line)
     if rival:
-        say("  （对表格 AI 是负的 = 每手输给它这么多；条越短越好。）")
+        say("  (Negative against the tabular AI = loses this much to it per hand; a shorter bar is better.)")
 
 
-# ---- 量尺二：专门练一个针对它的对手 ----
+# ---- Yardstick 2: train an exploiter against it ----
 
 class Exploiter:
-    """针对一个固定打法的对手，和 blueprint.py 里的同名类是同一个办法：对手不学习，自己照常算遗憾。
+    """An exploiter of one fixed strategy, the same method as the class of the same name in blueprint.py: the opponent does not learn, and we compute regrets as usual.
 
-    区别只是“被针对的一方”换成了能上桌的打法（play 用的那种：给局面，回各动作的概率），所以也能针对网络。
-    针对者自己看分了档的牌、查表学习，所以它找到的只是漏洞的一部分：量出来的是下限。
+    The only difference is that the exploited side is now a strategy that can sit at a table (the kind play uses: given a state, return action probabilities), so a network can be exploited too.
+    The exploiter itself sees bucketed cards and learns with a table, so it finds only part of the leaks: what it measures is a lower bound.
     """
 
     def __init__(self, game, frozen, seed: int | None = None):
@@ -253,7 +253,7 @@ class Exploiter:
         game = self.game
         if game.is_over(s):
             return game.payoff(s)[me]
-        if game.player(s) != me:   # 被针对的一方：按它固定的打法抽一个动作
+        if game.player(s) != me:   # the exploited side: sample an action from its fixed strategy
             probs = self.frozen(game, s) if self.frozen else None
             if probs:
                 a = self.rng.choices(list(probs), weights=list(probs.values()))[0]
@@ -272,7 +272,7 @@ class Exploiter:
         return node
 
     def player(self):
-        """练完以后的打法：每个决策点只做累计下来最不后悔的那个动作。"""
+        """The strategy after training: at every infoset, play only the action with the highest accumulated regret."""
         return table_player({key: {max(r, key=r.get): 1} for key, r in self.regret.items()})
 
 
@@ -294,14 +294,14 @@ def _exploit_job(args) -> tuple[float, float]:
 
 def exploit(rules: Rules, folder: Path, pool_path: Path, iterations: int, deals: int, seed: int = 1,
             workers: int | None = None, say=None) -> dict:
-    """针对最新的模型练一个对手；同样的办法、同样的轮数，也针对表格 AI 和乱打的各练一个，当参照。"""
+    """Train an exploiter against the latest model; with the same method and iterations, also train one each against the tabular AI and random play, as references."""
     meta = torch.load(folder / "policy.pt", weights_only=True)["meta"]
-    names = [("网络（看真牌）", str(folder / "policy.pt"))]
+    names = [("Network (real cards)", str(folder / "policy.pt"))]
     if blueprint_for(rules):
-        names.append(("表格 AI（牌分 10 档）", "table"))
-    names.append(("乱打", "random"))
+        names.append(("Tabular AI (10 card buckets)", "table"))
+    names.append(("Random", "random"))
     if say:
-        say(f"针对者各练 {iterations:,} 轮（它看 10 档的牌、查表学习），再各打 {deals:,} 手……")
+        say(f"Training each exploiter for {iterations:,} iterations (it sees 10-bucket cards and learns with a table), then playing {deals:,} hands each...")
     results = _map(_exploit_job, [(rules.sizes, rules.cap, str(pool_path), who, iterations, deals, seed)
                                   for _, who in names], workers)
     result = {"iterations": iterations, "deals": deals, "model": [meta["iterations"], meta["seconds"]],
@@ -316,19 +316,19 @@ def show_exploit(folder: Path, say) -> None:
 
     path = folder / "exploit.json"
     if not path.exists():
-        say("还没有练过针对它的对手。运行：pnpm poker:deep train --exploit")
+        say("No exploiter has been trained against it yet. Run: pnpm poker:deep train --exploit")
         return
     saved = json.loads(path.read_text(encoding="utf-8"))
-    say(f"被针对：针对者练 {saved['iterations']:,} 轮后，平均每手从它身上赢走多少个大盲"
-        f"（量的是练了 {_clock(saved['model'][1])} 的模型；越小越好）。")
+    say(f"Exploited: after {saved['iterations']:,} iterations of training, the average bb per hand the exploiter wins from it"
+        f" (measured on the model trained for {_clock(saved['model'][1])}; lower is better).")
     for name, mean, error in saved["rows"]:
-        say(f"  {_pad(name, 24)}{mean:+.2f} ±{error:.2f}")
+        say(f"  {_pad(name, 32)}{mean:+.2f} ±{error:.2f}")
 
 
-# ---- 看学到了什么 ----
+# ---- See what it learned ----
 
 def spot(player: NetPlayer, key: str) -> dict[str, float]:
-    """决策点 key（真牌 + 动作串）上，各动作的概率。"""
+    """Each action's probability at infoset key (real cards + action string)."""
     encoder = player.encoder
     acts = encoder.tree.expand(encoder.tree.at(key.partition(":")[2])).actions
     with torch.no_grad():
@@ -337,12 +337,12 @@ def spot(player: NetPlayer, key: str) -> dict[str, float]:
 
 
 def preflop_grid(player: NetPlayer, history: str, actions: str) -> list[list[float]]:
-    """13×13 的起手牌表：每类牌挑一手具体的牌（同花用两张黑桃，其余用黑桃配红桃）去问网络。"""
+    """The 13×13 starting-hand chart: pick one concrete hand per class (two spades for suited, a spade with a heart otherwise) and ask the network."""
     ranks = "AKQJT98765432"
     cells = [[0.0] * 13 for _ in range(13)]
     for name in CLASSES:
         hi, lo = ranks.index(name[0]), ranks.index(name[1])
-        r, c = (hi, lo) if name.endswith("s") or hi == lo else (lo, hi)   # 同花在右上，不同花在左下
+        r, c = (hi, lo) if name.endswith("s") or hi == lo else (lo, hi)   # suited top right, offsuit bottom left
         first, second = 4 * (12 - hi), 4 * (12 - lo) + (0 if name.endswith("s") else 1)
         probs = spot(player, raw_cards((first, second), ()) + ":" + history)
         cells[r][c] = sum(v for a, v in probs.items() if a in actions)
@@ -354,12 +354,12 @@ def show(rules: Rules, folder: Path, say) -> None:
 
     path = folder / "policy.pt"
     if not path.exists():
-        say(f"还没有训练过这个方案（{folder}）。先运行：pnpm poker:deep train 分钟数")
+        say(f"This scheme has not been trained yet ({folder}). Run first: pnpm poker:deep train MINUTES")
         return
     meta, player = load_policy(path)
-    say(f"模型：{describe_rules(rules)}；牌不分档，网络直接看牌。")
-    say(f"训练了 {_clock(meta['seconds'])}，{meta['iterations']:,} 轮，每轮两个玩家各抽样 "
-        f"{meta['settings']['traversals']:,} 次；网络 {parameters(player.policy):,} 个参数。")
+    say(f"Model: {describe_rules(rules)}; cards are not bucketed, the network reads the cards directly.")
+    say(f"Trained for {_clock(meta['seconds'])}, {meta['iterations']:,} iterations, "
+        f"{meta['settings']['traversals']:,} traversals per player per iteration; network of {parameters(player.policy):,} parameters.")
     say()
     say(HEAD)
     for line in meta["history"]:
@@ -370,10 +370,10 @@ def show(rules: Rules, folder: Path, say) -> None:
     show_exploit(folder, say)
     raises = "".join(a for a in "thqpda" if a in rules.sizes or a == "a")
     say()
-    say("翻前，每格是这类牌做这个动作的频率（%），· 是从不。对角线是对子，右上同花，左下不同花。")
-    for history, actions, title in (("", raises, "小盲第一个动作：加注（含全下）"), ("", "f", "小盲第一个动作：弃牌"),
-                                    ("p", raises, "大盲面对小盲加注到 3 个大盲：再加注（含全下）"),
-                                    ("p", "f", "大盲面对小盲加注到 3 个大盲：弃牌")):
+    say("Preflop: each cell is how often this hand class takes the action (%), · means never. Pairs on the diagonal, suited top right, offsuit bottom left.")
+    for history, actions, title in (("", raises, "Small blind's first action: raise (incl. all-in)"), ("", "f", "Small blind's first action: fold"),
+                                    ("p", raises, "Big blind facing the small blind's raise to 3 bb: re-raise (incl. all-in)"),
+                                    ("p", "f", "Big blind facing the small blind's raise to 3 bb: fold")):
         if history and "p" not in rules.sizes:
             continue
         say()
@@ -381,7 +381,7 @@ def show(rules: Rules, folder: Path, say) -> None:
         _grid(say, preflop_grid(player, history, actions))
 
 
-# ---- 命令行 ----
+# ---- Command line ----
 
 def main(argv=None, out=None) -> None:
     import argparse
@@ -391,24 +391,24 @@ def main(argv=None, out=None) -> None:
     from ..abstraction import default_pool_path
 
     out = out or sys.stdout
-    parser = argparse.ArgumentParser(prog="deep train", description="在德州上正式训练 Deep CFR（牌不分档），存模型、量曲线")
-    parser.add_argument("minutes", nargs="?", type=float, metavar="分钟", help="再训练几分钟（接着上次的）；不写就只看结果")
-    parser.add_argument("--fresh", action="store_true", help="丢掉以前练的，重新开始")
-    parser.add_argument("--curve", nargs="?", const=20_000, type=int, metavar="手数",
-                        help="每份快照和乱打、和表格 AI 各打几手（默认 2 万）")
-    parser.add_argument("--exploit", nargs="?", const=100_000, type=int, metavar="轮数",
-                        help="练一个针对最新模型的对手（默认 10 万轮），看每手能被赢走多少")
-    parser.add_argument("--deals", type=int, default=20_000, metavar="手数", help="--exploit 练完以后打几手（默认 2 万）")
-    parser.add_argument("--sizes", default="p", help="允许的下注尺寸（默认 p，和随代码带的表格 AI 一样）")
-    parser.add_argument("--cap", type=int, default=3, help="每条街最多几次带尺寸的下注 / 加注（默认 3）")
-    parser.add_argument("--traversals", type=int, metavar="次数", help=f"每一轮每个玩家抽样几次（默认 {SETTINGS['traversals']}）")
-    parser.add_argument("--steps", type=int, metavar="步数", help=f"遗憾网络每次从头练几步（默认 {SETTINGS['steps']}）")
-    parser.add_argument("--policy-steps", type=int, metavar="步数", help=f"留快照时打法网络练几步（默认 {SETTINGS['policy_steps']}）")
-    parser.add_argument("--policy-batch", type=int, metavar="个数", help=f"打法网络每步看几个例子（默认 {SETTINGS['policy_batch']}）")
-    parser.add_argument("--capacity", type=int, metavar="个数", help=f"每个样本池最多留多少例子（默认 {SETTINGS['capacity']}）")
-    parser.add_argument("--workers", type=int, default=None, metavar="进程数", help="量曲线、练针对者时用几个进程")
-    parser.add_argument("--pool", type=Path, default=None, help="牌池文件（默认 data/deal_pool.bin）")
-    parser.add_argument("--dir", type=Path, default=None, help="模型放在哪个目录下（默认 data/models/）")
+    parser = argparse.ArgumentParser(prog="deep train", description="A proper Deep CFR training run on hold'em (cards not bucketed): save models, measure the curve")
+    parser.add_argument("minutes", nargs="?", type=float, metavar="MINUTES", help="train this many more minutes (resuming); omit to just show results")
+    parser.add_argument("--fresh", action="store_true", help="throw away earlier training and start over")
+    parser.add_argument("--curve", nargs="?", const=20_000, type=int, metavar="HANDS",
+                        help="hands every snapshot plays against random play and against the tabular AI (default 20,000)")
+    parser.add_argument("--exploit", nargs="?", const=100_000, type=int, metavar="ITERATIONS",
+                        help="train an exploiter against the latest model (default 100,000 iterations) and see how much it wins per hand")
+    parser.add_argument("--deals", type=int, default=20_000, metavar="HANDS", help="hands played after --exploit training (default 20,000)")
+    parser.add_argument("--sizes", default="p", help="allowed bet sizes (default p, same as the shipped tabular AI)")
+    parser.add_argument("--cap", type=int, default=3, help="max sized bets / raises per street (default 3)")
+    parser.add_argument("--traversals", type=int, metavar="N", help=f"traversals per player per iteration (default {SETTINGS['traversals']})")
+    parser.add_argument("--steps", type=int, metavar="STEPS", help=f"from-scratch steps per regret-network training (default {SETTINGS['steps']})")
+    parser.add_argument("--policy-steps", type=int, metavar="STEPS", help=f"policy-network steps per snapshot (default {SETTINGS['policy_steps']})")
+    parser.add_argument("--policy-batch", type=int, metavar="N", help=f"samples per policy-network step (default {SETTINGS['policy_batch']})")
+    parser.add_argument("--capacity", type=int, metavar="N", help=f"max samples kept per sample pool (default {SETTINGS['capacity']})")
+    parser.add_argument("--workers", type=int, default=None, metavar="N", help="processes used for the curve and for training exploiters")
+    parser.add_argument("--pool", type=Path, default=None, help="deal pool file (default data/deal_pool.bin)")
+    parser.add_argument("--dir", type=Path, default=None, help="directory models are kept under (default data/models/)")
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args(argv)
 
@@ -422,39 +422,39 @@ def main(argv=None, out=None) -> None:
     chosen = {name: value for name in SETTINGS if (value := getattr(args, name)) is not None}
     numbers = [*chosen.values(), *(v for v in (args.curve, args.exploit, args.deals, args.workers) if v is not None)]
     if any(v < 1 for v in numbers) or (args.minutes is not None and args.minutes <= 0):
-        parser.error("分钟数要大于 0；次数、步数、手数、轮数、进程数都至少是 1")
-    torch.set_num_threads(1)   # 网络小，多线程反而慢
+        parser.error("minutes must be greater than 0; traversals, steps, hands, iterations and workers must each be at least 1")
+    torch.set_num_threads(1)   # the network is small; more threads only slow it down
     folder = default_dir(rules, args.dir)
     pool_path = args.pool or default_pool_path()
 
     if args.minutes is not None:
         reader = load_reader(reader_path(args.dir))
         if reader is None:
-            parser.error(f"还没有先练好的看牌部分（{reader_path(args.dir)}）。先运行：pnpm poker:deep holdem --reader")
+            parser.error(f"No pre-trained card reader yet ({reader_path(args.dir)}). Run first: pnpm poker:deep holdem --reader")
         if args.fresh and folder.exists():
             shutil.rmtree(folder)
         trainer = Trainer(rules, folder, reader, args.seed, **chosen)
         resumed = trainer.resume()
         blank = trainer.solver._blank()
-        say(f"正式训练：{trainer.solver.game.title}。")
-        say(f"网络 {parameters(blank):,} 个参数，看牌的部分先练好了、冻住不动，要练的 {trainable(blank):,} 个。")
+        say(f"Training run: {trainer.solver.game.title}.")
+        say(f"Network: {parameters(blank):,} parameters; the card reader is pre-trained and frozen, {trainable(blank):,} to train.")
         s = trainer.settings
-        say(f"每一轮：两个玩家各抽样 {s['traversals']:,} 次，遗憾网络从头练 {s['steps']:,} 步；"
-            f"留快照时打法网络练 {s['policy_steps']:,} 步，每步 {s['policy_batch']:,} 个例子。")
-        say((f"接着上次的练（已经练了 {_clock(trainer.elapsed)}，{trainer.solver.iterations} 轮）" if resumed
-             else "从头开始") + f"，这次再练 {args.minutes:g} 分钟。")
+        say(f"Each iteration: {s['traversals']:,} traversals per player, regret network trained from scratch for {s['steps']:,} steps; "
+            f"at a snapshot the policy network trains {s['policy_steps']:,} steps of {s['policy_batch']:,} samples each.")
+        say((f"Resuming (already trained {_clock(trainer.elapsed)}, {trainer.solver.iterations} iterations)" if resumed
+             else "Starting from scratch") + f"; training {args.minutes:g} more minutes this time.")
         say()
         trainer.train(60 * args.minutes, say)
         say()
-        say(f"模型存到了 {folder / 'policy.pt'}")
-        say("量曲线：pnpm poker:deep train --curve      看学到了什么：pnpm poker:deep train")
+        say(f"Model saved to {folder / 'policy.pt'}")
+        say("Measure the curve: pnpm poker:deep train --curve      See what it learned: pnpm poker:deep train")
         return
     if not (folder / "policy.pt").exists():
-        say(f"还没有训练过这个方案（{folder}）。先运行：pnpm poker:deep train 分钟数")
+        say(f"This scheme has not been trained yet ({folder}). Run first: pnpm poker:deep train MINUTES")
         return
     if args.curve is not None or args.exploit is not None:
         if not pool_path.exists():
-            parser.error(f"没有牌池：{pool_path}（先运行 pnpm poker:buckets --build 400000）")
+            parser.error(f"No deal pool: {pool_path} (run pnpm poker:buckets --build 400000 first)")
         if args.curve is not None:
             curve(rules, folder, pool_path, args.curve, args.seed, args.workers, say)
             show_curve(folder, say)

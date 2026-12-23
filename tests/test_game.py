@@ -15,14 +15,14 @@ def play(game, *actions):
 def test_heads_up_positions():
     g = Game(["a", "b"], button=0)
     g.start_hand()
-    assert (g.sb_seat, g.bb_seat) == (0, 1)      # 单挑：庄家是小盲
+    assert (g.sb_seat, g.bb_seat) == (0, 1)      # heads-up: the button is the small blind
     assert g.stacks == [199, 198]
-    assert g.to_act == 0                          # 翻牌前庄家先说话
+    assert g.to_act == 0                          # preflop the button acts first
     g.apply(CALL)
-    assert g.to_act == 1                          # 大盲还有一次表态的机会
+    assert g.to_act == 1                          # the big blind still gets one chance to act
     assert g.legal().check and g.legal().raise_min == 4
     g.apply(CHECK)
-    assert g.street == 1 and g.to_act == 1        # 翻牌后大盲先说话
+    assert g.street == 1 and g.to_act == 1        # after the flop the big blind acts first
     g.apply(CHECK)
     g.apply(CHECK)
     assert g.street == 2
@@ -46,15 +46,15 @@ def test_min_raise_and_illegal_actions_leave_state_alone():
         with pytest.raises(IllegalAction):
             g.apply(bad)
     assert (list(g.stacks), list(g.bets), g.to_act, len(g.events)) == before
-    g.apply(RAISE(6))                       # 加了 4
-    assert g.legal().raise_min == 10        # 再加至少也要加 4
+    g.apply(RAISE(6))                       # raised by 4
+    assert g.legal().raise_min == 10        # the next raise must add at least 4 too
     with pytest.raises(IllegalAction):
         g.apply(RAISE(9))
-    g.apply(RAISE(20))                      # 加了 14
+    g.apply(RAISE(20))                      # raised by 14
     assert g.legal().raise_min == 34
     g.apply(CALL)
     with pytest.raises(IllegalAction):
-        g.apply(FOLD)                       # 没人下注时不能弃牌
+        g.apply(FOLD)                       # cannot fold when nobody has bet
     with pytest.raises(IllegalAction):
         g.apply(CALL)
 
@@ -62,29 +62,29 @@ def test_min_raise_and_illegal_actions_leave_state_alone():
 def test_fold_wins_and_uncalled_bet_returns():
     g = Game(["a", "b"], button=0)
     g.start_hand()
-    play(g, RAISE(6), CALL, RAISE(50), FOLD)   # 翻牌圈 b 下 50，a 弃牌
+    play(g, RAISE(6), CALL, RAISE(50), FOLD)   # on the flop b bets 50, a folds
     assert g.hand_over and not g.result.showdown
     assert g.stacks == [194, 206]
-    assert g.result.pot_total == 12            # 没人跟的 50 不算进底池
-    assert g.result.shown == {}                # 没摊牌就不亮牌
+    assert g.result.pot_total == 12            # the uncalled 50 does not count toward the pot
+    assert g.result.shown == {}                # no showdown, no cards shown
 
 
 def test_short_all_in_does_not_reopen_raising():
     g = Game(["a", "b", "c"], button=0)
     g.stacks = [500, 500, 150]
     g.start_hand()
-    play(g, CALL, CALL, CHECK)                 # 都进翻牌，底池 6
-    play(g, RAISE(100))                        # b 下 100
-    play(g, RAISE(148))                        # c 只剩 148 全下，不够一次完整加注
+    play(g, CALL, CALL, CHECK)                 # all see the flop, pot 6
+    play(g, RAISE(100))                        # b bets 100
+    play(g, RAISE(148))                        # c is all-in for the last 148, short of a full raise
     assert g.to_act == 0
-    assert g.legal().raise_min == 248          # a 还没表态，可以加：148 + 100
+    assert g.legal().raise_min == 248          # a has not acted yet and may raise: 148 + 100
     g.apply(CALL)
-    lg = g.legal()                             # 回到 b：只差 48，不能再加
+    lg = g.legal()                             # back to b: only 48 short, cannot raise again
     assert g.to_act == 1 and lg.call == 48 and lg.raise_max == 0
     with pytest.raises(IllegalAction):
         g.apply(RAISE(400))
     g.apply(CALL)
-    assert g.street == 2 and g.to_act == 1     # c 全下了，a 和 b 继续
+    assert g.street == 2 and g.to_act == 1     # c is all-in, a and b carry on
 
 
 def test_side_pots():
@@ -92,11 +92,11 @@ def test_side_pots():
     g.stacks = [50, 120, 300]
     g.start_hand(holes={0: cards("As Ad"), 1: cards("Ks Kd"), 2: cards("7c 2h")},
                  board=cards("3s 8d Jc 4h 9s"))
-    play(g, RAISE(50), RAISE(120), CALL)       # a 全下 50，b 全下 120，c 跟
+    play(g, RAISE(50), RAISE(120), CALL)       # a all-in for 50, b all-in for 120, c calls
     assert g.hand_over and g.result.showdown
     assert [p["amount"] for p in g.result.pots] == [150, 140]
-    assert g.result.pots[0]["winners"] == {0: 150}   # 主池三人都有份，AA 赢
-    assert g.result.pots[1]["winners"] == {1: 140}   # 边池只有 b 和 c，KK 赢
+    assert g.result.pots[0]["winners"] == {0: 150}   # all three are in the main pot, AA wins
+    assert g.result.pots[1]["winners"] == {1: 140}   # only b and c are in the side pot, KK wins
     assert g.stacks == [150, 140, 180]
 
 
@@ -110,27 +110,27 @@ def test_all_in_runs_out_board_and_refunds_extra():
     g2 = Game(["a", "b"], button=1)
     g2.stacks = [40, 200]
     g2.start_hand(holes={0: cards("7c 2h"), 1: cards("As Ad")}, board=cards("3s 8d Jc 4h 9s"))
-    play(g2, RAISE(200), CALL)                 # b 全下 200，a 只能跟 40，多的 160 退回
+    play(g2, RAISE(200), CALL)                 # b all-in for 200, a can only call 40, the extra 160 is returned
     assert g2.stacks == [0, 240]
     assert g2.result.pot_total == 80
 
 
 def test_split_pot_and_odd_chip():
     g = Game(["a", "b", "c"], button=0)
-    board = cards("As Ks Qd Jc Th")            # 公共牌就是顺子，大家平分
+    board = cards("As Ks Qd Jc Th")            # the board itself is a straight, everyone splits
     g.start_hand(holes={0: cards("2c 3d"), 1: cards("2d 3h"), 2: cards("4c 4d")}, board=board)
     play(g, FOLD, CALL, CHECK, *[CHECK] * 6)
     assert g.result.pots[0]["winners"] == {1: 2, 2: 2}
     g = Game(["a", "b", "c"], button=0)
     g.start_hand(holes={0: cards("2c 3d"), 1: cards("2d 3h"), 2: cards("4c 4d")}, board=board)
-    play(g, RAISE(5), FOLD, CALL, *[CHECK] * 6)   # 底池 11，a 和 c 平分，零头给庄家左手边先轮到的 c
+    play(g, RAISE(5), FOLD, CALL, *[CHECK] * 6)   # pot 11, a and c split, the odd chip goes to c, first left of the button
     assert g.result.pots[0]["winners"] == {2: 6, 0: 5}
     assert sum(g.stacks) == 600
 
 
 def test_blind_all_in():
     g = Game(["a", "b"], button=0)
-    g.stacks = [1, 200]                        # a 下完小盲就全下了
+    g.stacks = [1, 200]                        # a is all-in just posting the small blind
     g.start_hand()
     assert g.hand_over and sum(g.stacks) == 201
     assert g.result.pot_total == 2
@@ -148,7 +148,7 @@ def test_record_is_json_ready():
 
 @pytest.mark.parametrize("players", [2, 3, 6])
 def test_soak_random_play(players):
-    """随机乱打 1 万手（三种人数合计）：筹码总数不变、每手都能打完、不出现非法状态。"""
+    """10,000 hands of random play (three table sizes in total): total chips stay the same, every hand finishes, no illegal state shows up."""
     hands = {2: 4000, 3: 3000, 6: 3000}[players]
     rng = random.Random(players)
     g = Game([str(i) for i in range(players)], seed=players)
@@ -165,7 +165,7 @@ def test_soak_random_play(players):
             assert g.in_hand[seat] and g.stacks[seat] > 0
             g.apply(bots[seat].act(g.view(seat)))
             steps += 1
-            assert steps < 400, "这手牌打不完了"
+            assert steps < 400, "this hand never finishes"
         assert sum(g.stacks) == total
         assert all(s >= 0 for s in g.stacks)
         assert sum(g.result.deltas) == 0
@@ -173,4 +173,4 @@ def test_soak_random_play(players):
         side_pots += len(g.result.pots) > 1
     assert showdowns > hands // 20
     if players > 2:
-        assert side_pots > 20      # 确实压到了边池
+        assert side_pots > 20      # side pots really were exercised

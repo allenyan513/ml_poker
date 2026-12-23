@@ -1,4 +1,4 @@
-"""抽样的 CFR：每轮只走树的一小部分，平均打法照样收敛到最优解。"""
+"""Sampled CFR: each iteration walks only a small part of the tree, and the average strategy still converges to the optimum."""
 
 import io
 import itertools
@@ -15,7 +15,7 @@ from holdem.toy.play import main
 
 
 def learned(game, solver):
-    """抽样版没走到过的决策点按乱打算，凑成一张完整的策略表。"""
+    """Infosets the sampled version never reached count as random play, to make a complete strategy table."""
     return {**uniform(game), **solver.average()}
 
 
@@ -26,7 +26,7 @@ def test_mccfr_solves_kuhn():
     avg = learned(game, solver)
     assert exploitability(game, avg) < 0.015
     assert expected_value(game, avg)[0] == pytest.approx(-1 / 18, abs=0.005)
-    assert avg["J:x"]["b"] == pytest.approx(1 / 3, abs=0.06)  # 后手拿 J 诈唬 1/3
+    assert avg["J:x"]["b"] == pytest.approx(1 / 3, abs=0.06)  # second player with J bluffs 1/3
     assert avg["K:b"]["c"] > 0.99 and avg["J:b"]["f"] > 0.99
 
 
@@ -35,7 +35,7 @@ def test_mccfr_learns_leduc():
     solver = MCCFR(game, seed=1)
     solver.run(30_000)
     avg = learned(game, solver)
-    assert exploitability(game, avg) < 0.15  # 乱打是 2.37
+    assert exploitability(game, avg) < 0.15  # random play is 2.37
     assert -0.16 < expected_value(game, avg)[0] < -0.04
     assert avg["JK:xx/xb"]["f"] > 0.9 and avg["JJ:xx/xb"]["f"] < 0.01
 
@@ -54,13 +54,13 @@ def test_one_round_walks_a_small_part_of_the_tree():
     game = Leduc()
     solver = MCCFR(game, seed=3)
     solver.step()
-    assert len(solver.regret) < 60 < len(infosets(game))  # 表是走到哪建到哪
+    assert len(solver.regret) < 60 < len(infosets(game))  # the table is built as the walk goes
     solver.run(2_000)
-    assert solver.nodes / solver.iterations < size(game) / 20  # 原版每轮 1936 个
+    assert solver.nodes / solver.iterations < size(game) / 20  # vanilla CFR: 1936 per iteration
 
 
 def test_cost_per_round_does_not_grow_with_the_deck():
-    """牌从 3 种点数加到 13 种，树大了 80 多倍，抽样版每轮走的局面数不变。"""
+    """Going from 3 ranks to 13 makes the tree over 80 times bigger, yet the sampled version visits the same number of states per iteration."""
     small, big = Leduc(), Leduc(DECKS[13])
     assert size(small) == 1936 and size(big) == 166336
     per_round = []
@@ -81,13 +81,13 @@ def test_same_seed_same_result():
 
 def test_mccfr_names_no_game():
     source = open(mccfr.__file__, encoding="utf-8").read().lower()
-    code = source.split('"""', 2)[2]  # 开头的说明文字里可以提，代码里不行
+    code = source.split('"""', 2)[2]  # the opening docstring may mention them, the code may not
     assert "kuhn" not in code and "leduc" not in code and "infosets(" not in code
 
 
 @pytest.mark.parametrize("n", [3, 4])
 def test_bigger_deck_matches_distinct_cards(n):
-    """换成更多点数后仍然只记点数。把每张牌当成各不相同、一手一手发出来再算一遍，结果应该一样。"""
+    """With more ranks the state still records ranks only. Treating every card as different and dealing hand by hand should give the same result."""
     game = Leduc("9TJQKA"[-n:])
     plan = uniform(game)
 
@@ -117,22 +117,22 @@ def test_cli_train_with_mccfr_then_show_and_play(tmp_path):
     out = io.StringIO()
     main(["leduc", "--train", "2000", "--algo", "mccfr", "--seed", "1", "--strategy-file", str(path)], out=out)
     text = out.getvalue()
-    assert "用 抽样 CFR 训练 Leduc 扑克" in text and "平均每轮" in text and "--algo mccfr" in text
+    assert "Training Leduc poker with sampled CFR" in text and "per iteration on average" in text and "--algo mccfr" in text
     out = io.StringIO()
     main(["leduc", "--show", "--strategy-file", str(path)], out=out)
-    assert "抽样 CFR 训练 2000 轮学到的策略" in out.getvalue()
+    assert "Strategy learned by sampled CFR in 2000 iterations" in out.getvalue()
     out = io.StringIO()
     answers = iter(["x", "c", "x", "c", "q"])
     main(["leduc", "--opponent", "cfr", "--seed", "3", "--strategy-file", str(path)],
          input_fn=lambda _: next(answers), out=out)
-    assert "抽样 CFR 训练 2000 轮学出来的策略" in out.getvalue()
+    assert "the strategy learned by sampled CFR in 2000 iterations" in out.getvalue()
 
 
 def test_cli_race(tmp_path):
     out = io.StringIO()
     main(["kuhn", "--race", "0.2", "--seed", "1"], out=out)
     text = out.getvalue()
-    assert "原版 CFR 轮数" in text and "抽样 CFR 轮数" in text and "55 个局面" in text
+    assert "Vanilla CFR iterations" in text and "Sampled CFR iterations" in text and "55 states" in text
 
 
 def test_cli_deck_is_only_for_leduc():

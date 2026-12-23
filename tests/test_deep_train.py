@@ -1,4 +1,4 @@
-"""第四阶段第 5 步：正式训练。训练现场能存能接着练；模型能存能取；两把量尺能用。没装 PyTorch 时自动跳过。"""
+"""Phase 4, step 5: the proper training run. Training state saves and resumes; models save and load; both yardsticks work. Skipped automatically without PyTorch."""
 
 import io
 import pickle
@@ -35,7 +35,7 @@ def reader(T, pool):
 
 @pytest.fixture(scope="module")
 def trained(T, reader, pool, tmp_path_factory):
-    """一个练了不到一秒的小模型，后面几个测试共用。"""
+    """A small model trained for under a second, shared by the tests below."""
     folder = tmp_path_factory.mktemp("models") / T.tag(RULES)
     pool.save(folder.parent / "pool.bin")
     trainer = T.Trainer(RULES, folder, reader, seed=1, **SMALL)
@@ -45,18 +45,18 @@ def trained(T, reader, pool, tmp_path_factory):
 
 @pytest.mark.parametrize("batched", [False, True])
 def test_saved_state_continues_exactly_where_it_stopped(T, batched):
-    """练 2 轮、存盘、读回来再练 2 轮 = 一口气练 4 轮：样本池、遗憾网络、随机数都原样接上。"""
+    """Train 2 iterations, save, load and train 2 more = train 4 in one go: sample pools, regret networks and random numbers all pick up exactly."""
     import torch
 
     from holdem.deep.cfr import DeepCFR
-    settings = dict(traversals=30, steps=20, capacity=300, batched=batched)   # 池子故意小：装满以后的随机顶替也要对得上
+    settings = dict(traversals=30, steps=20, capacity=300, batched=batched)   # pool deliberately small: random replacement once full must match too
     whole = DeepCFR(Kuhn(), seed=3, **settings)
     whole.run(4)
 
     first = DeepCFR(Kuhn(), seed=3, **settings)
     first.run(2)
     saved = pickle.loads(pickle.dumps(first.state()))
-    second = DeepCFR(Kuhn(), seed=99, **settings)      # 种子不同也没关系：随机数的状态跟着存盘走
+    second = DeepCFR(Kuhn(), seed=99, **settings)      # a different seed is fine: the random-number state comes from the save
     second.restore(saved)
     assert second.iterations == 2 and second.regrets[0].seen == first.regrets[0].seen
     second.run(2)
@@ -80,7 +80,7 @@ def test_trainer_leaves_snapshots_and_a_checkpoint(T, trained):
 
 
 def test_policy_file_needs_nothing_else(T, trained):
-    """存下来的模型自带下注方案和网络大小：读它不需要看牌部分的文件，答案和训练时的网络一样。"""
+    """A saved model carries its betting scheme and network size: loading needs no card-reader file, and it answers like the network in training."""
     import torch
 
     meta, player = T.load_policy(trained.folder / "policy.pt")
@@ -102,7 +102,7 @@ def test_resume_picks_up_the_saved_run(T, trained, reader, tmp_path):
 
     folder = tmp_path / T.tag(RULES)
     shutil.copytree(trained.folder, folder)
-    again = T.Trainer(RULES, folder, reader, seed=7, traversals=999)     # 设置以上次存下来的为准
+    again = T.Trainer(RULES, folder, reader, seed=7, traversals=999)     # settings follow what was saved last time
     assert again.resume()
     assert again.settings == SMALL and again.seed == 1 and again.solver.traversals == 50
     assert again.solver.iterations == trained.solver.iterations and again.history == trained.history
@@ -111,13 +111,13 @@ def test_resume_picks_up_the_saved_run(T, trained, reader, tmp_path):
     again.train(0.1, marks=())
     assert again.solver.iterations > trained.solver.iterations and again.elapsed >= before + 0.1
     assert len(again.history) == 3 == len(list((folder / "snapshots").glob("*.pt")))
-    again.train(2e-4, marks=(again.elapsed + 1e-4,))                     # 两个时间点被同一轮跨过：只留一份快照
+    again.train(2e-4, marks=(again.elapsed + 1e-4,))                     # one iteration crosses both time points: only one snapshot kept
     assert len(again.history) == 4 and again.history[-1][0] == again.history[-2][0] + 1
     assert not T.Trainer(RULES, tmp_path / "nothing", reader).resume()
 
 
 def test_exploiter_finds_an_obvious_leak(T, pool):
-    """对手一有机会就弃牌：针对者应该学会每手都下注，稳稳收走盲注。"""
+    """The opponent folds whenever it can: the exploiter should learn to bet every hand and collect the blinds."""
     from holdem.abstraction import Abstracted
     from holdem.deep.hunl import duel
 
@@ -131,8 +131,8 @@ def test_exploiter_finds_an_obvious_leak(T, pool):
     rival.run(300)
     assert rival.iterations == 300 and rival.regret
     mean, _ = duel(game, rival.player(), folder, 200, random.Random(2))
-    assert mean > 0.5                                   # 坐大盲白拿 0.5，坐小盲加注拿 1
-    blind = T.Exploiter(game, None, seed=1)             # 被针对的是乱打的
+    assert mean > 0.5                                   # big blind collects 0.5 for free, small blind raises and takes 1
+    blind = T.Exploiter(game, None, seed=1)             # the exploited side plays at random
     blind.run(20)
     assert blind.regret
 
@@ -144,14 +144,14 @@ def test_curve_and_exploit_are_saved(T, trained):
     assert all(len(row) in (4, 6) for row in result["rows"])
     out = io.StringIO()
     T.show_curve(folder, lambda text="": print(text, file=out))
-    assert "对乱打" in out.getvalue() and out.getvalue().count("±") >= 2
+    assert "vs random" in out.getvalue() and out.getvalue().count("±") >= 2
 
     result = T.exploit(RULES, folder, pool_path, iterations=30, deals=20, workers=1)
-    assert [row[0] for row in result["rows"]][0] == "网络（看真牌）" and result["rows"][-1][0] == "乱打"
+    assert [row[0] for row in result["rows"]][0] == "Network (real cards)" and result["rows"][-1][0] == "Random"
     assert result["model"][0] == trained.solver.iterations
     out = io.StringIO()
     T.show_exploit(folder, lambda text="": print(text, file=out))
-    assert "30 轮" in out.getvalue() and "乱打" in out.getvalue()
+    assert "30 iterations" in out.getvalue() and "Random" in out.getvalue()
 
 
 def test_preflop_grid_asks_one_hand_per_class(T, trained):
@@ -159,7 +159,7 @@ def test_preflop_grid_asks_one_hand_per_class(T, trained):
     raises, folds = T.preflop_grid(player, "", "pa"), T.preflop_grid(player, "", "f")
     assert len(raises) == 13 and all(len(row) == 13 for row in raises)
     assert all(0 <= r <= 1 and 0 <= f <= 1 and r + f <= 1 + 1e-5 for a, b in zip(raises, folds) for r, f in zip(a, b))
-    aces = T.spot(player, "AsAh:")                      # 左上角那一格问的是 A♠A♥
+    aces = T.spot(player, "AsAh:")                      # the top-left cell asks about A♠A♥
     assert abs(raises[0][0] - aces["p"] - aces["a"]) < 1e-6
 
 
@@ -174,23 +174,23 @@ def test_cli(T, pool, tmp_path):
         cfr.main(["train", *argv, *where], out=out)
         return out.getvalue()
 
-    assert "还没有训练过" in run()
-    with pytest.raises(SystemExit):                     # 还没有先练好的看牌部分
+    assert "has not been trained yet" in run()
+    with pytest.raises(SystemExit):                     # no pre-trained card reader yet
         run("0.005", *small)
     pool.save(tmp_path / "pool.bin")
     hunl.main(["--reader", "20", "--dir", str(tmp_path / "models"), "--pool", str(tmp_path / "pool.bin")], out=io.StringIO())
 
     text = run("0.005", *small)
-    assert "从头开始" in text and "冻住不动" in text and "模型存到了" in text and "各抽样 50 次" in text
+    assert "Starting from scratch" in text and "frozen" in text and "Model saved to" in text and "50 traversals per player" in text
     text = run("0.005")
-    assert "接着上次的练" in text and "各抽样 50 次" in text
-    assert "从头开始" in run("0.005", "--fresh", *small)
+    assert "Resuming" in text and "50 traversals per player" in text
+    assert "Starting from scratch" in run("0.005", "--fresh", *small)
 
-    assert "还没有量过曲线" in run() and "还没有练过针对它的对手" in run()
-    assert "对乱打" in run("--curve", "20", "--workers", "1")
-    assert "被针对" in run("--exploit", "30", "--deals", "20", "--workers", "1")
+    assert "The curve has not been measured yet" in run() and "No exploiter has been trained against it yet" in run()
+    assert "vs random" in run("--curve", "20", "--workers", "1")
+    assert "Exploited" in run("--exploit", "30", "--deals", "20", "--workers", "1")
     text = run()
-    assert "牌不分档" in text and "对乱打" in text and "被针对" in text and "小盲第一个动作：加注" in text
+    assert "cards are not bucketed" in text and "vs random" in text and "Exploited" in text and "Small blind's first action: raise" in text
 
     for bad in (["0"], ["--curve", "0"], ["--exploit", "0"], ["--steps", "0", "1"], ["--workers", "0", "--curve"]):
         with pytest.raises(SystemExit):

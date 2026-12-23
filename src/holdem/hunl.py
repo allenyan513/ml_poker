@@ -1,20 +1,23 @@
-"""缩小版的单挑无限注德州：真的牌、真的比牌器，下注只能用 betting.py 里那几种尺寸。
+"""A scaled-down heads-up no-limit hold'em: real cards, a real hand evaluator, betting limited to the sizes in betting.py.
 
-按 toy/base.py 的同一个接口写，所以抽样 CFR 不用改就能在上面跑。和小游戏的两点不同：
+Written against the same interface as toy/base.py, so sampled CFR runs on it unchanged. Two differences from
+the toy games:
 
-- 发牌的可能性多到列不出来，所以只提供 draw()（直接抽一种），没有 chance() 的完整列表。
-  这意味着走遍整棵树的东西（原版 CFR、可剥削度）在这里用不了，只能抽样。
-- 一开始就把 9 张牌（两人各 2 张 + 5 张公共牌）发好放进状态里，公共牌打到哪条街才“翻开”几张。
-  这样牌局中途不用再发牌，决策点里只放当时看得到的牌。
+- There are too many possible deals to list, so there is only draw() (sample one), no full chance() list.
+  This means anything that walks the whole tree (plain CFR, exploitability) cannot be used here, only sampling.
+- All 9 cards (2 each + 5 board cards) are dealt up front and kept in the state; board cards are only
+  "turned over" as play reaches each street. So nothing is dealt mid-hand, and an infoset (decision point)
+  only holds the cards visible at that moment.
 
-状态 = (9 张牌, 下注树上的点)。输赢的单位是大盲。
+State = (9 cards, node of the betting tree). Wins and losses are in big blinds.
 
-这一步（第三阶段第 3 步）只做了下注的抽象。牌还没有抽象：决策点里写的是具体的每一张牌，
-所以决策点多到天文数字，训练不出东西。第 4 步用 cards= 这个参数把相近的牌并成一类。
+This step (Phase 3, step 3) only abstracts the betting. Cards are not abstracted yet: an infoset spells out
+every single card, so the number of infosets is astronomical and training gets nowhere. Step 4 uses the
+cards= parameter to merge similar cards into one class.
 
-    uv run tree                    # 几种下注方案各有多大
-    uv run tree --hand             # 按默认方案随机走一手，每一步是多少筹码
-    uv run tree --speed            # 抽样 CFR 在各方案上每轮走多少局面、每秒多少轮
+    uv run tree                    # how big each betting scheme is
+    uv run tree --hand             # walk one random hand with the default scheme, with the chips at each step
+    uv run tree --speed            # sampled CFR on each scheme: states per iteration, iterations per second
 """
 
 from __future__ import annotations
@@ -26,12 +29,12 @@ from .cards import code, evaluate, pretty
 from .preflop import hand_class
 from .toy.base import CHANCE
 
-SHOWN = (0, 3, 4, 5)  # 每条街翻开几张公共牌
+SHOWN = (0, 3, 4, 5)  # how many board cards are face up on each street
 _DECK = list(range(52))
 
 
 def exact_cards(hole: tuple[int, int], board: tuple[int, ...]) -> str:
-    """不做任何抽象：把看得到的每一张牌都写进决策点。翻前用 169 类（不丢信息）。"""
+    """No abstraction at all: write every visible card into the infoset. Preflop uses the 169 classes (no loss)."""
     if not board:
         return hand_class(*hole)
     mine = "".join(code(c) for c in sorted(hole, reverse=True))
@@ -47,8 +50,8 @@ class HeadsUp:
         self.rules = rules
         self.tree = Tree(rules)
         self._judged, self._winner = None, 0
-        self.cards = cards  # (底牌, 看得到的公共牌) -> 写进决策点的字符串；第 4 步在这里换成分档
-        self.title = f"单挑无限注德州（{rules.stack // rules.bb} 个大盲，下注方案 {describe_rules(rules)}）"
+        self.cards = cards  # (hole cards, visible board) -> string written into the infoset; step 4 swaps in buckets here
+        self.title = f"Heads-up no-limit hold'em ({rules.stack // rules.bb} bb, betting scheme: {describe_rules(rules)})"
 
     def root(self):
         return (None, self.tree.root)
@@ -60,10 +63,10 @@ class HeadsUp:
         return CHANCE if s[0] is None else s[1].player
 
     def chance(self, s):
-        raise TypeError("发牌的可能性太多，列不出来；这个游戏只能抽样（draw）")
+        raise TypeError("Too many possible deals to list; this game can only be sampled (draw)")
 
     def draw(self, s, rng: random.Random):
-        """发牌：小盲 2 张、大盲 2 张、公共牌 5 张，一次发好。"""
+        """Deal: 2 cards to the small blind, 2 to the big blind, 5 board cards, all at once."""
         return tuple(rng.sample(_DECK, 9))
 
     def actions(self, s) -> tuple[str, ...]:
@@ -77,23 +80,23 @@ class HeadsUp:
     def payoff(self, s) -> tuple[float, float]:
         deal, node = s
         bb = self.rules.bb
-        if node.over == 1:  # 有人弃牌：输掉已经放进去的
+        if node.over == 1:  # someone folded: they lose what they already put in
             lost = node.put[node.folder] / bb
             return (-lost, lost) if node.folder == 0 else (lost, -lost)
-        if deal is not self._judged:  # 同一手牌会走到很多个摊牌的结局：比一次牌就够了
+        if deal is not self._judged:  # one deal reaches many showdown endings: comparing hands once is enough
             board = list(deal[4:9])
             mine, theirs = evaluate(list(deal[0:2]) + board), evaluate(list(deal[2:4]) + board)
             self._judged, self._winner = deal, (mine > theirs) - (mine < theirs)
-        won = self._winner * node.put[0] / bb  # 摊牌时两人投入相同
+        won = self._winner * node.put[0] / bb  # at showdown both have put in the same amount
         return (won, -won)
 
     def infoset(self, s) -> str:
-        """当前玩家看得到的：自己的底牌、已经翻开的公共牌、所有动作。"""
+        """What the player to act can see: own hole cards, the board cards turned over so far, all actions."""
         deal, node = s
         p = node.player
         return self.cards(deal[2 * p:2 * p + 2], deal[4:4 + SHOWN[node.street]]) + ":" + node.history
 
-    # ---- 给人看的 ----
+    # ---- for people to read ----
 
     def hand(self, s, player: int) -> str:
         return " ".join(pretty(c) for c in s[0][2 * player:2 * player + 2])
@@ -103,15 +106,16 @@ class HeadsUp:
 
 
 def describe_rules(rules: Rules) -> str:
-    names = [ACTION_NAMES[n] for n in rules.sizes] + ["全下"]
-    return "、".join(names) + (f"，每条街最多加注 {rules.cap} 次" if rules.sizes else "")
+    names = [ACTION_NAMES[n] for n in rules.sizes] + ["all-in"]
+    raises = "raise" if rules.cap == 1 else "raises"
+    return ", ".join(names) + (f"; at most {rules.cap} {raises} per street" if rules.sizes else "")
 
 
-# 不做牌的抽象时，每条街一个玩家能看到多少种不同的牌：自己 2 张 × 公共牌
-# 翻前 169 类；翻牌 1326 × C(50,3)；转牌再 × 47；河牌再 × 46（公共牌的先后顺序不同算不同）
+# Without card abstraction, how many different card views one player can have per street: own 2 cards × board
+# Preflop 169 classes; flop 1326 × C(50,3); turn × 47 more; river × 46 more (board order counts as different)
 CARD_STATES = (169, 1326 * 19600, 1326 * 19600 * 47, 1326 * 19600 * 47 * 46)
 
-MENU = [  # 拿来比较的几种下注方案：(尺寸, 每条街最多加注几次)
+MENU = [  # betting schemes to compare: (sizes, max raises per street)
     ("", 0), ("p", 1), ("p", 3), ("hp", 1), ("hp", 2), ("hp", 3), ("thp", 3), ("thqpd", 3),
 ]
 
@@ -120,17 +124,18 @@ _DEMO_WEIGHT = {"f": 1, "a": 0.5}
 
 
 def _big(n: float) -> str:
-    """大数写成 '3.7 万'、'2.1 亿' 这样。"""
-    for unit, name in ((1e16, "亿亿"), (1e12, "万亿"), (1e8, "亿"), (1e4, "万")):
+    """Write big numbers like '37.0 thousand' or '210.0 million'."""
+    for unit, name in ((1e12, "trillion"), (1e9, "billion"), (1e6, "million"), (1e3, "thousand")):
         if n >= unit:
             return f"{n / unit:.1f} {name}"
     return f"{n:.0f}"
 
 
 def show_menu(say) -> None:
-    say("下注方案越细，下注树越大。每格是“需要做决定的下注局面”有多少个（不含牌）：")
+    say("The finer the betting scheme, the bigger the betting tree. Each cell is the number of betting states "
+        "that need a decision (cards not counted):")
     say()
-    say(f"  {'方案':<8}{'翻前':>8}{'翻牌':>9}{'转牌':>10}{'河牌':>11}{'合计':>12}   允许的下注")
+    say(f"  {'Scheme':<10}{'Preflop':>8}{'Flop':>11}{'Turn':>12}{'River':>13}{'Total':>14}   Allowed bets")
     for sizes, cap in MENU:
         rules = Rules(sizes=sizes, cap=cap)
         c = Tree(rules).count()
@@ -141,57 +146,62 @@ def show_menu(say) -> None:
     rules = Rules()
     d = Tree(rules).count()["decisions"]
     exact = sum(n * k for n, k in zip(d, CARD_STATES))
-    say(f"默认方案是 {rules.sizes}/{rules.cap}。对比真引擎：加注可以是任何整数，光小盲翻前第一个动作就有 199 种"
-        f"（弃牌、跟注、加注到 4～200），这里只有 {len(moves(rules, start(rules)))} 种。")
+    say(f"The default scheme is {rules.sizes}/{rules.cap}. Compare the real engine: a raise can be any whole number, "
+        f"so the small blind's first preflop action alone has 199 options (fold, call, raise to 4-200); "
+        f"here there are only {len(moves(rules, start(rules)))}.")
     say()
-    say("下注树只是一半。每个下注局面还要乘上“手里和桌上是什么牌”：")
-    say(f"  不做牌的抽象：{_big(d[0] * 169)} （翻前）+ 翻牌后 {_big(exact - d[0] * 169)} 个决策点，训练不动。")
+    say("The betting tree is only half of it. Each betting state is also multiplied by which cards are "
+        "in hand and on the board:")
+    say(f"  No card abstraction: {_big(d[0] * 169)} (preflop) + {_big(exact - d[0] * 169)} infosets after the flop, "
+        f"too many to train.")
     for buckets in (50, 200, 1000):
         total = d[0] * 169 + sum(d[1:]) * buckets
-        say(f"  翻牌后每条街把牌并成 {buckets:>4} 档：{_big(total)} 个决策点。")
-    say("牌怎么并是第 4 步的事。")
+        say(f"  Cards merged into {buckets:>4} buckets per street after the flop: {_big(total)} infosets.")
+    say("How to merge the cards is step 4.")
 
 
 def walk_hand(rules: Rules, rng: random.Random, say) -> None:
-    """随机走一手：每一步轮到谁、能做什么、选了什么、底池多少。"""
+    """Walk one random hand: at each step who is to act, what they can do, what they chose, the pot size."""
     game = HeadsUp(rules)
     s = game.next(game.root(), game.draw(game.root(), rng))
-    seats = ("小盲", "大盲")
+    seats = ("Small blind", "Big blind")
     say(f"{game.title}")
-    say(f"小盲的牌 {game.hand(s, 0)}，大盲的牌 {game.hand(s, 1)}。筹码单位：大盲 = {rules.bb}，每人 {rules.stack}。")
+    say(f"Small blind holds {game.hand(s, 0)}, big blind holds {game.hand(s, 1)}. "
+        f"Chip units: big blind = {rules.bb}, {rules.stack} each.")
     street = -1
     while not game.is_over(s):
         node = s[1]
         if node.street != street:
             street = node.street
             say()
-            say(f"── {STREET_NAMES[street]} ── 底池 {sum(node.put)}" + (f"，公共牌 {game.board(s)}" if street else ""))
+            say(f"── {STREET_NAMES[street]} ── pot {sum(node.put)}" + (f", board {game.board(s)}" if street else ""))
         acts = game.actions(s)
-        a = rng.choices(acts, weights=[_DEMO_WEIGHT.get(x, 3) for x in acts])[0]  # 演示用：少弃牌、少全下，好走远一点
-        menu = "  ".join(f"{x} {ACTION_NAMES[x]}" + (f"到{node.amounts[x]}" if x in SIZES or x == "a" else "") for x in acts)
-        say(f"  {seats[node.player]}可选：{menu}")
-        say(f"      选了 {a}（{ACTION_NAMES[a]}），决策点编号 {game.infoset(s)}")
+        # for the demo: fewer folds and all-ins, so the hand goes further
+        a = rng.choices(acts, weights=[_DEMO_WEIGHT.get(x, 3) for x in acts])[0]
+        menu = "  ".join(f"{x} {ACTION_NAMES[x]}" + (f" to {node.amounts[x]}" if x in SIZES or x == "a" else "") for x in acts)
+        say(f"  {seats[node.player]} can choose: {menu}")
+        say(f"      chose {a} ({ACTION_NAMES[a]}), infoset key {game.infoset(s)}")
         s = game.next(s, a)
     node = s[1]
     won = game.payoff(s)
     say()
     if node.over == 1:
-        say(f"{seats[node.folder]}弃牌。")
+        say(f"{seats[node.folder]} folds.")
     else:
         full = " ".join(pretty(c) for c in s[0][4:])
-        say(f"摊牌，公共牌 {full}。")
-    say(f"结果：小盲 {won[0]:+g} 个大盲，大盲 {won[1]:+g} 个大盲。动作串：{node.history}")
+        say(f"Showdown, board {full}.")
+    say(f"Result: small blind {won[0]:+g} bb, big blind {won[1]:+g} bb. Action string: {node.history}")
 
 
 def speed(say, seconds: float = 3.0) -> None:
-    """抽样 CFR 在每种方案上跑几秒：每轮走多少个局面，每秒多少轮。"""
+    """Run sampled CFR on each scheme for a few seconds: states visited per iteration, iterations per second."""
     import time
 
     from .toy.mccfr import MCCFR
 
-    say("抽样 CFR 在每种下注方案上各跑几秒（牌还没抽象，只看速度）：")
+    say("Sampled CFR, a few seconds on each betting scheme (cards not abstracted yet, speed only):")
     say()
-    say(f"  {'方案':<8}{'每轮走的局面':>12}{'每秒轮数':>10}{'每秒局面':>12}")
+    say(f"  {'Scheme':<10}{'States/iter':>14}{'Iters/sec':>14}{'States/sec':>16}")
     for sizes, cap in MENU:
         solver = MCCFR(HeadsUp(Rules(sizes=sizes, cap=cap)), seed=1)
         started = time.perf_counter()
@@ -201,7 +211,8 @@ def speed(say, seconds: float = 3.0) -> None:
         tag = f"{sizes or '-'}/{cap}"
         say(f"  {tag:<10}{solver.nodes / solver.iterations:>14,.0f}{solver.iterations / spent:>14,.0f}{solver.nodes / spent:>16,.0f}")
     say()
-    say("每轮走的局面数只和下注方案有关，和牌怎么抽象无关：自己的每个下注选择都要试一遍。")
+    say("States visited per iteration depend only on the betting scheme, not on the card abstraction: "
+        "every one of your own betting choices has to be tried.")
 
 
 def main(argv=None, out=None) -> None:
@@ -209,11 +220,12 @@ def main(argv=None, out=None) -> None:
     import sys
 
     out = out or sys.stdout
-    parser = argparse.ArgumentParser(prog="tree", description="缩小版单挑德州的下注树")
-    parser.add_argument("--sizes", default="hp", help="允许的下注尺寸：t 三分之一池 h 半池 q 四分之三池 p 满池 d 两倍池（默认 hp）")
-    parser.add_argument("--cap", type=int, default=3, help="每条街最多几次带尺寸的下注 / 加注（默认 3）")
-    parser.add_argument("--hand", action="store_true", help="按这个方案随机走一手")
-    parser.add_argument("--speed", action="store_true", help="量抽样 CFR 在各方案上的速度")
+    parser = argparse.ArgumentParser(prog="tree", description="Betting tree of the scaled-down heads-up hold'em")
+    parser.add_argument("--sizes", default="hp", help="allowed bet sizes: t third pot, h half pot, "
+                                                       "q three-quarter pot, p pot, d double pot (default hp)")
+    parser.add_argument("--cap", type=int, default=3, help="max sized bets / raises per street (default 3)")
+    parser.add_argument("--hand", action="store_true", help="walk one random hand with this scheme")
+    parser.add_argument("--speed", action="store_true", help="measure the speed of sampled CFR on each scheme")
     parser.add_argument("--seed", type=int)
     args = parser.parse_args(argv)
 
