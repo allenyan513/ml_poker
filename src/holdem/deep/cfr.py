@@ -24,17 +24,22 @@
     uv run --group ml deep leduc --train 300    # 指定轮数
     uv run --group ml deep leduc                # 看学到了什么，和表格版对照
     uv run --group ml deep pushfold --train     # 第 3 步：全下或弃牌，网络直接看两张真牌（见 pushfold.py）
+    uv run --group ml deep holdem --speed       # 第 4 步：德州的决策点怎么交给网络、速度（见 hunl.py）
 """
 
 from __future__ import annotations
 
 import random
+import time
 
 import numpy as np
 import torch
 from torch import nn
 
 from ..toy.base import CHANCE, Strategy, draw, infosets, sample
+
+
+SWEEP = 1000  # 攒着走时，一批最多几次抽样（再多只是更占内存）
 
 
 class KeyEncoder:
@@ -137,7 +142,7 @@ def fit(net, memory: Memory, steps: int, batch: int, lr: float, generator, strat
     legal = torch.from_numpy(memory.legal[:n])
     weight = torch.from_numpy(memory.t[:n])
     weight = weight / weight.mean()  # 第 t 轮的例子权重是 t：越靠后的轮次越重要
-    optimizer = torch.optim.Adam(net.parameters(), lr=lr)
+    optimizer = torch.optim.Adam([p for p in net.parameters() if p.requires_grad], lr=lr)  # 冻住的部分不练
     slower = torch.optim.lr_scheduler.LinearLR(optimizer, 1.0, 0.02, steps)
     net.train()
     for _ in range(steps):
@@ -156,10 +161,12 @@ def fit(net, memory: Memory, steps: int, batch: int, lr: float, generator, strat
 
 class DeepCFR:
     def __init__(self, game, encoder=None, traversals: int = 300, width: int = 64, steps: int = 1000,
-                 batch: int = 512, lr: float = 3e-3, capacity: int = 200_000, seed: int | None = None):
+                 batch: int = 512, lr: float = 3e-3, capacity: int = 200_000, seed: int | None = None,
+                 batched: bool = False):
         self.game = game
         self.encoder = encoder or KeyEncoder(game)
         self.traversals = traversals  # 每一轮、每个玩家抽样走几次
+        self.batched = batched        # True：很多次抽样一起走，问网络时攒成一批（见 _sweep）
         self.width, self.steps, self.batch, self.lr = width, steps, batch, lr
         self.rng = random.Random(seed)
         self.generator = torch.Generator()
@@ -173,18 +180,27 @@ class DeepCFR:
         self.nets: list[nn.Module | None] = [None, None]                    # 遗憾网络。None = 还没训练，平均出
         self.iterations = 0
         self.nodes = 0
+        self.clock = [0.0, 0.0]  # 时间花在哪：抽样走了多少秒，训练遗憾网络多少秒
         self._now: dict[str, list[float]] = {}  # 这一轮每个决策点的打法（网络没变就不用重复问）
 
     def step(self) -> None:
         """打一轮：两个玩家各当一次学习的人，各自抽样走很多次，然后重新训练自己的遗憾网络。"""
         t = self.iterations + 1
         for me in (0, 1):
-            for _ in range(self.traversals):
-                self._walk(self.game.root(), me, t)
+            started = time.perf_counter()
+            if self.batched:
+                for start in range(0, self.traversals, SWEEP):
+                    self._sweep(me, t, min(SWEEP, self.traversals - start))
+            else:
+                for _ in range(self.traversals):
+                    self._walk(self.game.root(), me, t)
+            walked = time.perf_counter()
             # 每一轮都从一个全新的网络开始训练（论文的做法），不接着上一轮的练：
             # 这样每一轮的误差互不相干，平均起来会抵消；接着练的话，同一个偏差会一直带下去
             self.nets[me] = fit(self._blank(), self.regrets[me], self.steps, self.batch, self.lr, self.generator)
             self._now = {}
+            self.clock[0] += walked - started
+            self.clock[1] += time.perf_counter() - walked
         self.iterations = t
 
     def _blank(self):
@@ -235,6 +251,69 @@ class DeepCFR:
         node = sum(pr * g for pr, g in zip(probs, gain))
         self.regrets[me].add(self.encoder.encode(key), slots, [g - node for g in gain], t)
         return node
+
+    def _sweep(self, me: int, t: int, count: int) -> None:
+        """count 次抽样一起走。算出来的东西和 _walk 走 count 次一样，只是问网络的方式不同。
+
+        _walk 每到一个决策点就单独问一次网络，一次几十微秒，是查表的几十倍。
+        网络一次算 1000 行并不比算 1 行慢多少，所以这里一层一层往下走：
+        同一层里所有轮到对手的局面攒成一批，问一次网络，各抽一个动作，再走下一层。
+        自己的决策点，打法只在最后算遗憾时才用到，所以全部走完以后一批问完。
+
+        等回音的地方用 (哪个自己的决策点, 它的第几个动作) 记着：对手的局面只是路过，
+        回音的去处原样传给他抽中的那个后继；走到结局，就把输赢填回那个位置。
+        """
+        game, rng, encode = self.game, self.rng, self.encoder.encode
+        root = game.root()
+        frontier = [(root, -1, 0)] * count          # (局面, 回音填到哪个决策点, 填到它的第几个动作)
+        rows, slots, gains, back = [], [], [], []   # 自己的决策点：输入的一行、能做的动作、各动作的输赢、自己的回音去处
+        while frontier:
+            waiting, following = [], []
+            for s, parent, pos in frontier:
+                self.nodes += 1
+                while game.player(s) == CHANCE and not game.is_over(s):   # 发牌：只抽一种
+                    s = game.next(s, draw(game, s, rng))
+                    self.nodes += 1
+                if game.is_over(s):
+                    if parent >= 0:
+                        gains[parent][pos] = game.payoff(s)[me]
+                elif game.player(s) == me:           # 自己：每个动作都要走
+                    acts = game.actions(s)
+                    rows.append(encode(game.infoset(s)))
+                    slots.append([self.slot[a] for a in acts])
+                    gains.append([0.0] * len(acts))
+                    back.append((parent, pos))
+                    here = len(rows) - 1
+                    following.extend((game.next(s, a), here, i) for i, a in enumerate(acts))
+                else:                                # 对手：先攒着
+                    waiting.append((s, parent, pos))
+            if waiting:
+                keys = [encode(game.infoset(s)) for s, _, _ in waiting]
+                acts = [game.actions(s) for s, _, _ in waiting]
+                asked = [[self.slot[a] for a in group] for group in acts]
+                for (s, parent, pos), x, group, where, probs in zip(waiting, keys, acts, asked,
+                                                                    self._ask(1 - me, keys, asked)):
+                    self.played.add(x, where, probs, t)
+                    following.append((game.next(s, sample(list(zip(group, probs)), rng)), parent, pos))
+            frontier = following
+        if not rows:
+            return
+        # 往回算：后走到的决策点在后面，所以倒着来，每个决策点的输赢算好了再填给它的上家
+        for i, probs in zip(range(len(rows) - 1, -1, -1), reversed(self._ask(me, rows, slots))):
+            node = sum(pr * g for pr, g in zip(probs, gains[i]))
+            self.regrets[me].add(rows[i], slots[i], [g - node for g in gains[i]], t)
+            parent, pos = back[i]
+            if parent >= 0:
+                gains[parent][pos] = node
+
+    def _ask(self, p: int, rows, slots) -> list[list[float]]:
+        """一批决策点在这一轮的打法：一次问完遗憾网络，再各自做 regret matching。"""
+        net = self.nets[p]
+        if net is None:
+            return [[1 / len(where)] * len(where) for where in slots]
+        with torch.no_grad():
+            out = net(torch.from_numpy(np.stack(rows))).tolist()
+        return [match([row[i] for i in where]) for row, where in zip(out, slots)]
 
     def average_net(self, steps: int | None = None):
         """所有轮次的平均打法，以网络的形式：训练打法网络去拟合打法样本池。
@@ -367,9 +446,13 @@ def main(argv=None, out=None) -> None:
     if argv[:1] == ["pushfold"]:  # 第 3 步：网络直接看两张真牌，有自己的一套参数
         from . import pushfold
         return pushfold.main(argv[1:], out)
+    if argv[:1] == ["holdem"]:    # 第 4 步：德州的决策点怎么交给网络、速度
+        from . import hunl
+        return hunl.main(argv[1:], out)
     out = out or sys.stdout
     parser = argparse.ArgumentParser(prog="deep", description="Deep CFR 的最小版：在小游戏上用神经网络代替遗憾表。"
-                                     "另有 deep pushfold：全下或弃牌，网络直接看两张真牌（deep pushfold --help）")
+                                     "另有 deep pushfold（全下或弃牌，网络直接看两张真牌）和 deep holdem"
+                                     "（德州的决策点怎么交给网络、速度），各有自己的 --help")
     parser.add_argument("game", nargs="?", default="kuhn", choices=("kuhn", "leduc"))
     parser.add_argument("--train", nargs="?", const=0, type=int, metavar="轮数", help="训练并存下策略")
     parser.add_argument("--traversals", type=int, metavar="次数", help="每一轮每个玩家抽样走几次")
