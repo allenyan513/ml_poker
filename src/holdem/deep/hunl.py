@@ -263,14 +263,17 @@ class NetPlayer:
         self.policy, self.encoder = policy.eval(), encoder
         self.slot = {a: i for i, a in enumerate(encoder.actions)}
 
+    def ask(self, key: str, acts) -> dict[str, float]:
+        """决策点 key 上，acts 这几个能做的动作各出多少（加起来是 1）。"""
+        with torch.no_grad():
+            out = self.policy(torch.from_numpy(self.encoder.encode(key))[None])[0]
+        return dict(zip(acts, torch.softmax(out[[self.slot[a] for a in acts]], 0).tolist()))
+
     def __call__(self, game, s) -> dict[str, float]:
         deal, node = s
         p = node.player
         key = raw_cards(deal[2 * p:2 * p + 2], deal[4:4 + SHOWN[node.street]]) + ":" + node.history
-        acts = game.actions(s)
-        with torch.no_grad():
-            out = self.policy(torch.from_numpy(self.encoder.encode(key))[None])[0]
-        return dict(zip(acts, torch.softmax(out[[self.slot[a] for a in acts]], 0).tolist()))
+        return self.ask(key, game.actions(s))
 
 
 def play(game, seats, rng: random.Random, deal) -> tuple[float, float]:

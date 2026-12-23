@@ -26,6 +26,8 @@
     uv run --group ml deep pushfold --train     # 第 3 步：全下或弃牌，网络直接看两张真牌（见 pushfold.py）
     uv run --group ml deep holdem --speed       # 第 4 步：德州的决策点怎么交给网络、速度（见 hunl.py）
     uv run --group ml deep train 16             # 第 5 步：在德州上正式训练 16 分钟（见 train.py）
+    uv run --group ml deep arena                # 第 6 步：网络上真牌桌，对规则机器人和表格 AI（见 agent.py）
+    uv run --group ml deep play                 # 第 6 步：你自己和网络单挑
 """
 
 from __future__ import annotations
@@ -485,10 +487,17 @@ def main(argv=None, out=None) -> None:
     if argv[:1] == ["train"]:     # 第 5 步：在德州上正式训练，存模型、画曲线
         from . import train as formal
         return formal.main(argv[1:], out)
+    if argv[:1] == ["arena"]:     # 第 6 步：网络上真牌桌，和规则机器人、表格 AI 对打
+        from .. import arena
+        return arena.main(argv[1:], out, hero="net", vs="c,t,l,bp")
+    if argv[:1] == ["play"]:      # 第 6 步：你自己和网络单挑
+        from .. import cli
+        return cli.main(["--bots", "n", *argv[1:]], out=out)
     out = out or sys.stdout
     parser = argparse.ArgumentParser(prog="deep", description="Deep CFR 的最小版：在小游戏上用神经网络代替遗憾表。"
                                      "另有 deep pushfold（全下或弃牌，网络直接看两张真牌）、deep holdem"
-                                     "（德州的决策点怎么交给网络、速度）和 deep train（在德州上正式训练），"
+                                     "（德州的决策点怎么交给网络、速度）、deep train（在德州上正式训练）、"
+                                     "deep arena（网络上真牌桌对打）和 deep play（你和网络单挑），"
                                      "各有自己的 --help")
     parser.add_argument("game", nargs="?", default="kuhn", choices=("kuhn", "leduc"))
     parser.add_argument("--train", nargs="?", const=0, type=int, metavar="轮数", help="训练并存下策略")

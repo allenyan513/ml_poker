@@ -11,6 +11,9 @@
 退回一个保守的简单规则：能免费看牌就过牌；要跟注时，牌力比底池赔率高出一截才跟，否则弃牌。
 
 只会单挑（两个人）。每次行动只看 view，自己不记任何东西：位置是从 view.history 重新走出来的。
+
+第 1、3 件事和“概率从哪来”无关，放在 TreeBot 里；BlueprintBot 只管第 2 件（查表）。
+第四阶段的网络机器人（deep/agent.py）用的是同一个 TreeBot，只把查表换成问网络。
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ from __future__ import annotations
 import random
 from pathlib import Path
 
-from .abstraction import Buckets, default_pool_path, strength
+from .abstraction import SAMPLES, Buckets, default_pool_path, strength
 from .betting import SIZES, Node, Rules, Tree
 from .blueprint import load_strategy
 from .game import CALL, CHECK, FOLD, RAISE, Action, View
@@ -44,25 +47,22 @@ def _middle(a: float, b: float) -> float:
     return (b * (1 + a) - 0.5 * (b - a)) / ((1 + a) + 0.5 * (b - a))
 
 
-class BlueprintBot:
-    def __init__(self, strategy: dict, meta: dict, seed: int | None = None, cuts: dict | None = None):
-        self.strategy = strategy
-        self.rules = Rules(sizes=meta["sizes"], cap=meta["cap"], stack=meta["stack"], sb=meta["sb"], bb=meta["bb"])
-        self.tree = Tree(self.rules)
-        self.buckets = Buckets(meta["k"], cuts)
+class TreeBot:
+    """在一棵下注树上打牌的机器人：找位置、把动作变回筹码、对不上时的保守打法。
+
+    子类只要回答一个问题：probs(view, node)，在这个点上各动作的概率（答不上来返回 None）。
+    """
+
+    def __init__(self, rules: Rules, seed: int | None = None, tree: Tree | None = None, samples: int = SAMPLES):
+        self.rules = rules
+        self.tree = tree or Tree(rules)
+        self.samples = samples                  # 保守打法现算牌力时抽样几次
         self.rng = random.Random(seed)
-        self.name = f"{meta['sizes'] or 'a'}{meta['cap']}-k{meta['k']}"
-        self.counts = {"decisions": 0, "off_tree": 0, "unseen": 0}  # 行动了几次；其中走出蓝图几次、蓝图没见过几次
-        self._bucket: dict = {}
+        self.counts = {"decisions": 0, "off_tree": 0, "unseen": 0}  # 行动了几次；其中走出下注树几次、答不上来几次
         self._preflop: list[float] | None = None
 
-    @classmethod
-    def load(cls, path: Path | str | None = None, seed: int | None = None) -> "BlueprintBot":
-        path = Path(path) if path else blueprint_path()
-        if not path.exists():
-            raise FileNotFoundError(f"没有蓝图文件：{path}。先训练：blueprint --train 分钟数")
-        meta, strategy = load_strategy(path)
-        return cls(strategy, meta, seed)
+    def probs(self, view: View, node: Node) -> dict | None:
+        raise NotImplementedError
 
     # ---- 1. 找位置 ----
 
@@ -119,20 +119,6 @@ class BlueprintBot:
             return None
         return node
 
-    # ---- 2. 查表 ----
-
-    def bucket(self, view: View) -> int:
-        key = (view.hole, view.board)
-        if key not in self._bucket:
-            if len(self._bucket) > 5000:
-                self._bucket.clear()
-            self._bucket[key] = self.buckets.bucket(view.hole, view.board)
-        return self._bucket[key]
-
-    def key(self, view: View, node: Node) -> str:
-        hand = hand_class(*view.hole) if view.street == 0 else f"b{self.bucket(view)}"
-        return f"{hand}:{node.history}"
-
     # ---- 3. 变回真实的筹码数 ----
 
     def realize(self, a: str, view: View) -> Action:
@@ -153,7 +139,7 @@ class BlueprintBot:
         if lg.call == 0:
             return CHECK
         if view.board:
-            value = strength(view.hole, view.board, self.buckets.samples)
+            value = strength(view.hole, view.board, self.samples)
         else:
             if self._preflop is None:   # 每类起手牌对随机牌的胜率
                 equity, deals = load_preflop()
@@ -169,9 +155,44 @@ class BlueprintBot:
         if node is None:
             self.counts["off_tree"] += 1
             return self.fallback(view)
-        probs = self.strategy.get(self.key(view, node))
+        probs = self.probs(view, node)
         if not probs:
             self.counts["unseen"] += 1
             return self.fallback(view)
         a = self.rng.choices(list(probs), weights=list(probs.values()))[0]
         return self.realize(a, view)
+
+
+class BlueprintBot(TreeBot):
+    """第 2 件事的表格版：翻前 169 类，翻牌后现算牌力、查是第几档，拼成决策点去蓝图里查。"""
+
+    def __init__(self, strategy: dict, meta: dict, seed: int | None = None, cuts: dict | None = None):
+        self.buckets = Buckets(meta["k"], cuts)
+        super().__init__(Rules(sizes=meta["sizes"], cap=meta["cap"], stack=meta["stack"], sb=meta["sb"], bb=meta["bb"]),
+                         seed, samples=self.buckets.samples)
+        self.strategy = strategy
+        self.name = f"{meta['sizes'] or 'a'}{meta['cap']}-k{meta['k']}"
+        self._bucket: dict = {}
+
+    @classmethod
+    def load(cls, path: Path | str | None = None, seed: int | None = None) -> "BlueprintBot":
+        path = Path(path) if path else blueprint_path()
+        if not path.exists():
+            raise FileNotFoundError(f"没有蓝图文件：{path}。先训练：blueprint --train 分钟数")
+        meta, strategy = load_strategy(path)
+        return cls(strategy, meta, seed)
+
+    def bucket(self, view: View) -> int:
+        key = (view.hole, view.board)
+        if key not in self._bucket:
+            if len(self._bucket) > 5000:
+                self._bucket.clear()
+            self._bucket[key] = self.buckets.bucket(view.hole, view.board)
+        return self._bucket[key]
+
+    def key(self, view: View, node: Node) -> str:
+        hand = hand_class(*view.hole) if view.street == 0 else f"b{self.bucket(view)}"
+        return f"{hand}:{node.history}"
+
+    def probs(self, view: View, node: Node) -> dict | None:
+        return self.strategy.get(self.key(view, node))
