@@ -262,7 +262,7 @@ main {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 0.6rem 1rem;
-  min-height: 6.6rem;
+  min-height: 7.5rem;   /* as tall as its tallest state (your turn: sizes on top, buttons below), so it does not grow when your turn comes */
   padding: 0.75rem 1rem;
   background: var(--bg-elev);
   border: 1px solid var(--rule);
@@ -435,8 +435,41 @@ select {
 #loading span { font-family: var(--font-mono); font-size: 0.8125rem; color: var(--muted); }
 #loading.failed span { color: var(--accent); white-space: pre-wrap; text-align: left; max-width: 80vw; }
 
-/* ---------- a bit narrower: hint and hand log move below the table ---------- */
-@media (max-width: 1100px) {
+/* ---------- wide screens: one fixed screen, nothing scrolls but the hint and the hand log ---------- */
+/* The page is exactly as tall as the window: top bar, then the table (it takes whatever height is left) with the action bar
+   under it, and a right column with the hint and the hand log, each scrolling inside its own box.
+   A very low window (under 620px) cannot hold the table, so it keeps the scrolling page. */
+@media (min-width: 900px) and (min-height: 620px) {
+  html { height: 100%; }
+  body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+  .bar, main { width: 100%; max-width: none; }
+  .bar { flex: none; }
+  main {
+    flex: 1;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr) clamp(17rem, 24vw, 22rem);
+    align-items: stretch;
+    gap: 1.25rem;
+    padding-bottom: 0.75rem;
+  }
+  .play { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .table { flex: 1; min-height: 0; height: auto; max-width: 72rem; margin: 0.5rem auto 0.75rem; }
+  .controls { flex: none; width: 100%; max-width: 72rem; height: 7.5rem; } /* a fixed height: the table above must not move between states */
+  .side { display: flex; flex-direction: column; gap: 0.75rem; min-height: 0; padding-top: 0.5rem; }
+  .panel { display: flex; flex-direction: column; min-height: 0; }
+  .panel header { flex: none; }
+  #hint-panel { flex: 0 1 auto; max-height: 58%; }
+  #hint { min-height: 0; overflow-y: auto; }
+  #log-panel { flex: 1 1 8rem; }
+  #log { flex: 1; min-height: 0; max-height: none; }
+  .keys, .credit { flex: none; }
+}
+@media (min-width: 900px) and (min-height: 620px) and (max-height: 819px) {
+  .keys { display: none; } /* not enough height for the shortcut list: the buttons still show their own keys */
+}
+
+/* ---------- a bit narrower: hint and hand log move below the table, and the page scrolls ---------- */
+@media (max-width: 899px) {
   main { grid-template-columns: minmax(0, 1fr); }
   .side { padding-top: 0; }
   .brief { display: block; } /* the hint panel is out of sight now: the action bar keeps one line with the essentials */
@@ -514,6 +547,47 @@ select {
   .buttons .btn { flex: 1 1 0; min-width: 0; padding: 0.7rem 0.3rem; white-space: normal; }
   #btn-next { justify-self: stretch; padding: 0.7rem; }
   .btn kbd { display: none; }
+}
+
+/* ---------- narrow screens (phones, upright tablets): one fixed screen too ---------- */
+/* There is no room for a right column, so the hint and the hand log leave the page: the "Hint & log" button in the top bar
+   opens them as a full-screen sheet over the table, each scrolling inside its own box. The page itself never scrolls:
+   top bar, table (whatever height is left), action bar of a fixed height.
+   A window lower than 640px (a phone on its side) cannot hold the table, so it keeps the scrolling page with the panels below. */
+#btn-side, #btn-side-close { display: none; }
+@media (max-width: 899px) and (min-height: 640px) {
+  html { height: 100%; }
+  body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+  .bar { flex: none; }
+  main { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; align-items: stretch; padding-bottom: 0.75rem; }
+  .play { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .table { flex: 1; min-height: 0; height: auto; }
+  .controls { flex: none; width: 100%; height: 7.5rem; }
+  #btn-side { display: inline-block; }
+  .side {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 5;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-height: 0;
+    padding: 0.75rem var(--gutter) calc(0.75rem + env(safe-area-inset-bottom));
+    background: var(--bg);
+  }
+  body.side-open .side { display: flex; }
+  #btn-side-close { display: block; flex: none; align-self: flex-end; padding: 0.4rem 0.8rem; }
+  .panel { display: flex; flex-direction: column; min-height: 0; }
+  .panel header { flex: none; }
+  #hint-panel { flex: 0 1 auto; max-height: 55%; }
+  #hint { min-height: 0; overflow-y: auto; }
+  #log-panel { flex: 1 1 8rem; }
+  #log { flex: 1; min-height: 0; max-height: none; }
+  .keys, .credit { flex: none; }
+}
+@media (max-width: 720px) and (min-height: 640px) {
+  main { padding-bottom: 0; }
+  .controls { position: static; width: auto; height: calc(11.75rem + env(safe-area-inset-bottom)); }
 }
 
 /* For people who do not want animation: with "Reduce motion" turned on in the system nothing moves (the flying chips and the dealing in main.js check this setting too) */

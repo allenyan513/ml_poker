@@ -576,6 +576,19 @@ function logLine(html, cls = '') {
   $('log').append(li);
   $('log').scrollTop = $('log').scrollHeight;
 }
+// Narrow screens: the hint and the log are a sheet over the table, opened from the top bar (the stylesheet shows the buttons only there)
+function showSide(open) {
+  document.body.classList.toggle('side-open', open);
+  $('btn-side').setAttribute('aria-expanded', String(open));
+  if (open) $('log').scrollTop = $('log').scrollHeight;
+}
+$('btn-side').addEventListener('click', () => showSide(!document.body.classList.contains('side-open')));
+$('btn-side-close').addEventListener('click', () => showSide(false));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') showSide(false); });
+
+// On a wide screen the log shares a fixed-height column with the hint: when the hint grows, the log box gets shorter.
+// Keep showing the newest line then, too.
+new ResizeObserver(() => { $('log').scrollTop = $('log').scrollHeight; }).observe($('log'));
 
 function logEvent(e) {
   if (e.type === 'hand') {
