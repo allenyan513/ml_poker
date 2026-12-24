@@ -68,9 +68,17 @@ const DEAL_GAP = 70;   // dealing: one card after another, this many millisecond
 const DEAL_FLY = 300;  // how long a card takes to fly from the middle of the table to a seat
 const SWEEP = 380;     // how long it takes, when a street is over, to sweep everyone's bets into the pot
 
+// On an upright phone the stylesheet turns the whole page a quarter clockwise (see "phones" in style.css). The browser
+// still reports positions as they are on the screen, while the flying chips and cards are placed inside the turned page.
+// place() converts a point on the screen into the page's own left / top; when the page is not turned it changes nothing.
+const turned = matchMedia('(pointer: coarse) and (orientation: portrait) and (max-width: 520px)');
+function place(x, y) {
+  return turned.matches ? { x: y, y: innerWidth - x } : { x, y };
+}
+
 function center(el) {
   const r = el.getBoundingClientRect();
-  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  return place(r.left + r.width / 2, r.top + r.height / 2);
 }
 
 /** Change the page only when the content changed: a running animation is not cut off by the next redraw. */
@@ -84,12 +92,13 @@ function put(el, html) {
 /** A chip flies from from to to (two points on the screen) and disappears when it arrives. */
 function fly(text, from, to, delay = 0) {
   if (noMotion()) return;
-  const box = $('table').getBoundingClientRect();
+  const rect = $('table').getBoundingClientRect();
+  const box = turned.matches ? place(rect.right, rect.top) : place(rect.left, rect.top); // the table's own top-left corner
   const chip = document.createElement('div');
   chip.className = 'bet';
   chip.textContent = text;
-  chip.style.left = `${from.x - box.left}px`;
-  chip.style.top = `${from.y - box.top}px`;
+  chip.style.left = `${from.x - box.x}px`;
+  chip.style.top = `${from.y - box.y}px`;
   $('fx').append(chip);
   const done = () => chip.remove();
   chip.animate([
@@ -576,6 +585,19 @@ function logLine(html, cls = '') {
   $('log').append(li);
   $('log').scrollTop = $('log').scrollHeight;
 }
+// Narrow screens: the hint and the log are a sheet over the table, opened from the top bar (the stylesheet shows the buttons only there)
+function showSide(open) {
+  document.body.classList.toggle('side-open', open);
+  $('btn-side').setAttribute('aria-expanded', String(open));
+  if (open) $('log').scrollTop = $('log').scrollHeight;
+}
+$('btn-side').addEventListener('click', () => showSide(!document.body.classList.contains('side-open')));
+$('btn-side-close').addEventListener('click', () => showSide(false));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') showSide(false); });
+
+// On a wide screen the log shares a fixed-height column with the hint: when the hint grows, the log box gets shorter.
+// Keep showing the newest line then, too.
+new ResizeObserver(() => { $('log').scrollTop = $('log').scrollHeight; }).observe($('log'));
 
 function logEvent(e) {
   if (e.type === 'hand') {

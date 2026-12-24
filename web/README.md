@@ -131,9 +131,22 @@ pause left sleeping from an old game wakes up, sees the number no longer matches
   almost as wide as the table, so opponents go above and below it, one column on each side (the `TALL` table in `tallSpot`,
   one row each for 2~6 players). Both sets of coordinates are written on the seat (`--x/--y` and `--px/--py`); the
   stylesheet's media query decides which is used.
-- **Fits one screen**: the table's height is `clamp(min, 100dvh − top bar and action bar, max)`; on a phone the action bar is
-  pinned to the bottom of the screen (`position: sticky`), so there is no scrolling on your turn. On narrow screens the
-  hint panel goes below the table, and the action bar keeps one line of "advice · equity".
+- **One fixed screen on wide windows** (at least 900px wide and 620px tall): the page is exactly as tall as the window and
+  never scrolls. The table takes whatever height is left between the top bar and the action bar; the hint and the hand log
+  sit in a right column and scroll inside their own boxes (the log stays on its newest line, also when the hint grows and
+  squeezes it: a `ResizeObserver` in `main.js`). Under 820px of height the shortcut list is hidden to make room.
+- **Phones always get the horizontal layout.** Held sideways (a screen at most 520px tall), the table fills the left
+  and a narrow right column holds the two top-bar buttons and the action bar, with its buttons stacked; the text size
+  follows the screen height, so everything shrinks together. Held upright, the whole page is turned a quarter (CSS
+  `rotate(90deg)` on `body`), so it reads correctly once the phone is turned sideways, even with the phone's rotation
+  lock on. The hint and the hand log are a full-screen sheet opened with "Hint & log". Known limits: the browser's own
+  pop-ups (the "Pace" menu, the keyboard) are not turned, and none of this was tried on a real phone yet.
+- **One fixed screen on other narrow windows** (under 900px wide, at least 640px tall: a narrow desktop window, a tablet
+  upright): top bar, table, action bar, and nothing scrolls; the hint and the log are the same sheet.
+- **The action bar has one fixed height** (7.5rem; 11.75rem on a phone), the height of its tallest state, so the table
+  above it does not move when your turn comes.
+- **Very low windows** (a phone on its side, a desktop window under 620px) cannot hold the table and keep the old scrolling
+  page with the hint and the log below the table.
 - **Seats are built once**: at the start of each game a few pieces are built (cards, name plate, what was said, the bet in
   front), and after that `put()` only changes the piece whose content changed, so a running animation is not cut off by
   the next redraw.

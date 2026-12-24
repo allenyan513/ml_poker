@@ -23,6 +23,7 @@
   <h1>Texas Hold'em <small>no-limit</small></h1>
   <p class="meta" id="meta"></p>
   <nav class="tools">
+    <button type="button" class="btn small" id="btn-side" aria-expanded="false" aria-controls="side">Hint &amp; log</button>
     <button type="button" class="btn small" id="btn-settings" aria-haspopup="dialog">Settings</button>
   </nav>
 </header>
@@ -68,7 +69,8 @@
     </div>
   </section>
 
-  <aside class="side">
+  <aside class="side" id="side">
+    <button type="button" class="btn small" id="btn-side-close">Back to the table</button>
     <section class="panel" id="hint-panel">
       <header>
         <h2>Hint</h2>
