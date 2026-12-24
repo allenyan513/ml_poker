@@ -102,6 +102,7 @@ class Table:
         self.say("Bot styles: c Calling station (rarely folds, rarely raises)  t Tight-aggressive (picks its hands, raises when it has one)  l Loose-aggressive (loves to raise, will bluff)")
         self.say("            a Blueprint AI (learned by playing against itself, heads-up only: choose 1 bot)")
         self.say("            n Network AI (learned the same way, with a neural network in place of the strategy table; heads-up only, needs PyTorch)")
+        self.say("            p Pro clone (a network that copies real professionals from public hand histories; any table size, needs PyTorch)")
         while True:
             raw = self.ask("How many bots? 1-5, Enter = 1 > ")
             if raw == "q":
@@ -121,7 +122,7 @@ class Table:
                 return ["t"] * count
             if len(raw) == count and _bots_ok(raw):
                 return list(raw)
-            self.say(f"Need exactly {count} letter{'s' if count > 1 else ''}, only c / t / l; a (Blueprint AI) must be on its own, and so must n (Network AI)")
+            self.say(f"Need exactly {count} letter{'s' if count > 1 else ''}, only c / t / l / p; a (Blueprint AI) must be on its own, and so must n (Network AI)")
 
     # ---- One game ----
 
@@ -129,7 +130,7 @@ class Table:
         self.game_no += 1
         seed = None if self.seed is None else self.seed + self.game_no - 1
         names = ["You"] + (["Bot"] if len(styles) == 1 else [f"Bot {i + 1}" for i in range(len(styles))])
-        self.styles = [None] + [SOLO.get(k) or STYLES[k] for k in styles]
+        self.styles = [None] + [SOLO.get(k) or MIXED[k] for k in styles]
         self.game = game = Game(names, stack=self.args.stack, sb=self.args.sb, bb=self.args.bb, seed=seed)
         bot_rng = random.Random(seed)
         self.bots = [None] + [_make_bot(k, bot_rng.random()) for k in styles]
@@ -422,6 +423,8 @@ def _default_log_dir() -> str:
 AI = SimpleNamespace(key="a", name="Blueprint AI")  # the opponent trained in Phase 3, listed at the table next to the three styles
 NET = SimpleNamespace(key="n", name="Network AI")  # Phase 4: the strategy table replaced by a neural network
 SOLO = {"a": AI, "n": NET}                     # these two only play heads-up
+PRO = SimpleNamespace(key="p", name="Pro clone")  # Phase 5: a network that copies the professionals of a hand-history file
+MIXED = {**STYLES, "p": PRO}                   # these can share a table of any size
 
 
 def _make_bot(key: str, seed: float):
@@ -434,18 +437,21 @@ def _make_bot(key: str, seed: float):
         except ImportError:
             raise SystemExit("Network AI needs PyTorch: use pnpm poker:deep play (or uv run --group ml poker --bots n)") from None
         return NetBot.load(seed=seed)
+    if key == "p":
+        from .clone import CloneBot  # plain Python, no PyTorch; reads the shipped weights only when it is used
+        return CloneBot.load(seed=seed)
     return Bot(key, seed=seed)
 
 
 def _bots_ok(text: str) -> bool:
-    """c / t / l can be mixed freely; a (Blueprint AI) and n (Network AI) only play heads-up, so each must appear alone."""
-    return text in SOLO or (1 <= len(text) <= 5 and all(ch in STYLES for ch in text))
+    """c / t / l / p can be mixed freely; a (Blueprint AI) and n (Network AI) only play heads-up, so each must appear alone."""
+    return text in SOLO or (1 <= len(text) <= 5 and all(ch in MIXED for ch in text))
 
 
 def _bots_arg(text: str) -> str:
     text = text.lower()
     if not _bots_ok(text):
-        raise argparse.ArgumentTypeError("1-5 letters, only c (Calling station) t (Tight-aggressive) l (Loose-aggressive), e.g. tl; "
+        raise argparse.ArgumentTypeError("1-5 letters, only c (Calling station) t (Tight-aggressive) l (Loose-aggressive) p (Pro clone), e.g. tl; "
                                          "or a single a (Blueprint AI) or n (Network AI), which only play heads-up")
     return text
 
@@ -453,7 +459,7 @@ def _bots_arg(text: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="poker", description="Command-line Texas hold'em: you against 1-5 rule-based bots")
     p.add_argument("--bots", type=_bots_arg,
-                   help="bot styles, one letter each: c Calling station / t Tight-aggressive / l Loose-aggressive, e.g. tl; a = Blueprint AI, n = Network AI (both heads-up only)")
+                   help="bot styles, one letter each: c Calling station / t Tight-aggressive / l Loose-aggressive / p Pro clone (copies real professionals, needs PyTorch), e.g. tl; a = Blueprint AI, n = Network AI (both heads-up only)")
     p.add_argument("--stack", type=int, default=200, help="starting stack per player (default 200)")
     p.add_argument("--sb", type=int, default=1, help="small blind (default 1)")
     p.add_argument("--bb", type=int, default=2, help="big blind (default 2)")

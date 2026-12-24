@@ -14,7 +14,7 @@ from holdem.cards import cards
 
 def test_the_rest_of_the_package_never_imports_torch():
     """The game, the rule-based bots and the tabular AI do not depend on PyTorch: only modules under holdem.deep may use it."""
-    code = ("import sys, holdem.cli, holdem.agent, holdem.arena, holdem.blueprint, holdem.abstraction, holdem.toy.play;"
+    code = ("import sys, holdem.cli, holdem.agent, holdem.arena, holdem.blueprint, holdem.abstraction, holdem.toy.play, holdem.clone, holdem.webapi;"
             "assert 'torch' not in sys.modules and 'numpy' not in sys.modules")
     subprocess.run([sys.executable, "-c", code], check=True)
 

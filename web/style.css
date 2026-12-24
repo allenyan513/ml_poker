@@ -345,9 +345,6 @@ main {
 .sheet .row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; margin-top: 1.25rem; }
 .count { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
 .count output { min-width: 1.5rem; text-align: center; font-family: var(--font-mono); font-size: 1.125rem; }
-.bot-row { display: grid; grid-template-columns: 3.5rem 10.5rem 1fr; align-items: center; gap: 0.6rem; padding: 0.25rem 0; }
-.bot-row label { font-size: 0.875rem; }
-.bot-row small { color: var(--muted); font-size: 0.75rem; }
 select {
   padding: 0.35rem 0.5rem;
   background: var(--bg);
@@ -515,8 +512,6 @@ select {
   .buttons, #btn-next, .over { grid-row: auto; }
   .buttons { justify-self: stretch; flex-wrap: nowrap; }
   .buttons .btn { flex: 1 1 0; min-width: 0; padding: 0.7rem 0.3rem; white-space: normal; }
-  .bot-row { grid-template-columns: 3.5rem minmax(0, 1fr); }
-  .bot-row small { grid-column: 1 / -1; }
   #btn-next { justify-self: stretch; padding: 0.7rem; }
   .btn kbd { display: none; }
 }
@@ -554,9 +549,8 @@ select {
 .field select { padding: 0.2rem 0.4rem; font-family: var(--font-sans); font-size: 0.8125rem; color: var(--ink); }
 .sheet .row.start { justify-content: flex-start; margin-top: 0; }
 
-/* ---------- game settings: picking styles yourself, rules ---------- */
-#bots-detail summary { font-size: 0.8125rem; color: var(--ink-2); cursor: pointer; padding: 0.15rem 0; }
-#bots-detail[open] summary { margin-bottom: 0.25rem; }
+/* ---------- game settings: rules ---------- */
+#level-about { margin: 0.4rem 0 0; font-size: 0.75rem; line-height: 1.5; }
 .check { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.875rem; cursor: pointer; }
 .check input { margin-top: 0.25rem; accent-color: var(--accent); }
 .check small { display: block; margin-top: 0.15rem; color: var(--muted); font-size: 0.75rem; line-height: 1.5; }

@@ -33,12 +33,15 @@ def label(spec: str) -> str:
         return "Random"
     if spec == "net" or spec.startswith("net:"):
         return "Network" + (f" ({spec[4:]})" if spec[4:] else "")
+    if spec == "clone" or spec.startswith("clone:"):
+        return "Pro clone" if spec == "clone" else f"Clone ({spec[6:]})"
     return "Blueprint" + (f" ({spec[3:]})" if spec.startswith("bp:") else "")
 
 
 def make_bot(spec: str, seed: int):
     """c / t / l are the three rule-based bots, random plays at random, bp is the default blueprint, bp:NAME is a named blueprint;
-    net is the network shipped with the code, net:NAME is one you trained yourself (data/models/<NAME>/)."""
+    net is the network shipped with the code, net:NAME is one you trained yourself (data/models/<NAME>/);
+    clone is the shipped pro clone, clone:WHO one you trained yourself (data/models/clone-<WHO>.pt)."""
     if spec in STYLES:
         return Bot(spec, seed=seed)
     if spec == "random":
@@ -54,7 +57,13 @@ def make_bot(spec: str, seed: int):
     if spec == "net" or spec.startswith("net:"):
         from .deep.agent import NetBot, policy_path   # load PyTorch only when it is used: the other bots don't need it
         return NetBot.load(policy_path(spec[4:] or None), seed)
-    raise ValueError(f"Unknown bot: {spec} (choose from c, t, l, random, bp, bp:NAME, net, net:NAME)")
+    if spec == "clone":
+        from .clone import CloneBot                  # Phase 5: the shipped pro clone, plain Python
+        return CloneBot.load(seed)
+    if spec.startswith("clone:"):
+        from .deep.clone import CloneBot             # one you trained yourself (data/models/clone-<WHO>.pt), needs PyTorch
+        return CloneBot.load(spec[6:], seed)
+    raise ValueError(f"Unknown bot: {spec} (choose from c, t, l, random, bp, bp:NAME, net, net:NAME, clone, clone:WHO)")
 
 
 def play(bots, holes, board, button: int) -> tuple[int, int]:

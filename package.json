@@ -12,6 +12,7 @@
     "poker:arena": "uv run arena",
     "poker:net": "uv run --group ml net",
     "poker:deep": "uv run --group ml deep",
+    "poker:clone": "uv run --group ml clone",
     "poker:web": "uv run python -m web.server",
     "test:poker": "uv run --group ml pytest -q",
     "deploy:poker": "uv run python -m web.build && pnpm dlx wrangler deploy -c wrangler.jsonc"

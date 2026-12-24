@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Texas Hold'em · No-Limit</title>
-<meta name="description" content="Play no-limit Texas hold'em against bots in your browser: tables of 2 to 6, three rule-based styles and a home-trained CFR Blueprint AI, with pot odds, equity and advice on your turn.">
+<meta name="description" content="Play no-limit Texas hold'em against bots in your browser: tables of 2 to 6, two levels: opponents that learned the game (clones of professional players, a home-trained CFR AI) or simpler rule-based ones, with pot odds, equity and advice on your turn.">
 <link rel="canonical" href="https://poker.ligangyan.com/">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Texas Hold'em · No-Limit">
@@ -90,6 +90,11 @@
   <form class="sheet" id="setup-form">
     <h2>New game</h2>
     <fieldset>
+      <legend>Level</legend>
+      <div class="choices" id="level-choices"></div>
+      <p class="muted" id="level-about"></p>
+    </fieldset>
+    <fieldset>
       <legend>Opponents</legend>
       <div class="count">
         <button type="button" class="btn small" id="bots-less" aria-label="One opponent fewer">−</button>
@@ -97,10 +102,6 @@
         <button type="button" class="btn small" id="bots-more" aria-label="One opponent more">+</button>
         <span class="muted" id="bots-note"></span>
       </div>
-      <details id="bots-detail">
-        <summary>Pick each opponent's style yourself</summary>
-        <div id="bots"></div>
-      </details>
     </fieldset>
     <fieldset>
       <legend>Starting stack</legend>

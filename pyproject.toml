@@ -15,6 +15,7 @@ blueprint = "holdem.blueprint:main"
 arena = "holdem.arena:main"
 net = "holdem.deep.strength:main"
 deep = "holdem.deep.cfr:main"
+clone = "holdem.deep.clone:main"
 
 [build-system]
 requires = ["hatchling"]

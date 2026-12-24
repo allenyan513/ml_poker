@@ -6,3 +6,4 @@ __pycache__/
 /data/
 # static site built by pnpm deploy:poker (python -m web.build)
 /dist/
+node_modules/
