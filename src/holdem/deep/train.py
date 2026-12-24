@@ -41,7 +41,7 @@ from .hunl import (NetPlayer, StateEncoder, blueprint_for, duel, load_reader, ra
 MARKS = (30, 60, 120, 240, 480, 960, 1920, 3840, 7680, 15360)   # a snapshot is kept at each of these training seconds
 
 # Traversals per player per iteration, from-scratch steps per regret-network training; policy-network steps and samples per step; max samples kept per pool.
-# The policy network sees far more samples per step than the regret network (512): measurements show it only learns accurately that way (numbers in the README)
+# The policy network sees far more samples per step than the regret network (512): measurements show it only learns accurately that way (numbers in docs/phase-4-deep-cfr.md)
 SETTINGS = {"traversals": 10_000, "steps": 2000, "policy_steps": 20_000, "policy_batch": 4096,
             "capacity": 1_000_000}
 

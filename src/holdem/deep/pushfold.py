@@ -100,7 +100,7 @@ class Cards(nn.Module):
     """Each card = a rank vector and a suit vector (the lesson of step 1). The two cards are combined by adding, plus "the squared difference".
 
     Adding does not depend on which card comes first. The difference part is exactly 0 for equal ranks (a pair) or equal suits (suited), so the network sees it at a glance.
-    With adding alone, "is it a pair" has to be learned rank by rank, and a hand like 22, rare and similar to other junk with a 2, is learned badly (measured, see the README).
+    With adding alone, "is it a pair" has to be learned rank by rank, and a hand like 22, rare and similar to other junk with a 2, is learned badly (measured, see docs/phase-4-deep-cfr.md).
     This only tells the network "cards are made of rank and suit, and two cards can be compared". That the four suits are interchangeable, and what pairs and suitedness are worth, it still learns by itself.
     """
 

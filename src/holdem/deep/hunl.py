@@ -8,11 +8,11 @@ There is an astronomical number of such infosets (about 10^15 for hp/3); no tabl
 
     Cards  7 ids: 2 hole cards + 5 board positions, 52 for cards not dealt yet (the step 1 format).
            Turning ids into vectors is the network's job: each card = the card's vector + its rank's vector + its suit's vector,
-           summed separately for hole cards, flop, turn and river. Step 3's "compare every pair" was tried here and did not help (numbers in the README).
+           summed separately for hole cards, flop, turn and river. Step 3's "compare every pair" was tried here and did not help (numbers in docs/phase-4-deep-cfr.md).
     Bets   the action string split by position into 0/1 (step 2's method: which action is the n-th on which street), losing nothing;
            plus a few ready-made numbers: which street, which seat, pot size, what fraction of the pot a call costs, how much stack is left.
 
-Two things this step measured (numbers in the README):
+Two things this step measured (numbers in docs/phase-4-deep-cfr.md):
 
 1. Asking the network takes tens of microseconds, dozens of times a table lookup, and one traversal asks dozens of times. The fix is batching (DeepCFR's batched=True):
    many traversals go down together, each level gathers the infosets to ask about into one batch and asks once.

@@ -1,0 +1,9 @@
+ml_poker
+Copyright 2026 Ligang Yan
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The shipped pro-clone weights (src/holdem/data/clone.json.gz) were trained on
+the 10,000 public Pluribus-vs-professionals hands as distributed in the PHH
+dataset (https://github.com/uoftcprg/phh-dataset). The hands themselves are
+not part of this repository.
