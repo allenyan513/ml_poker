@@ -17,7 +17,7 @@ each iteration's strategy is also stored as samples in another pool, and after t
 In line with the paper (Brown et al., 2019): external sampling, reservoir sample pools, samples weighted by iteration (later iterations count more),
 regret network trained from scratch every iteration, the highest-regret action when nothing is regretted. Depends only on the toy/base.py interface.
 
-The last two, plus a learning rate that shrinks step by step, were measured to be necessary (numbers in the README). All three tackle one problem:
+The last two, plus a learning rate that shrinks step by step, were measured to be necessary (numbers in docs/phase-4-deep-cfr.md). All three tackle one problem:
 the network's regrets have errors, and near the optimum every action's regret is close to 0, so a tiny error changes the strategy.
 
     uv run --group ml deep kuhn --train         # train and save the strategy

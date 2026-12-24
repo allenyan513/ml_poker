@@ -1,10 +1,14 @@
 # ml_poker
 
-Texas hold'em AI built from 0 to 1 (CFR family), step by step with the user. Moved here on 2026-12-23 from `apps/poker/` of the private repo allenyan513/ligangyan-com-2026 (history kept via `git subtree split`; PRs #28-#33 there are the original reviews). The Python project now sits at the repo root. `package.json` exists only to keep the `pnpm poker:*` / `pnpm test:poker` shortcuts that the README and the CLI messages refer to; each one is a plain `uv run ...`.
+Texas hold'em AI built from 0 to 1 (CFR family), step by step with the user. Moved here on 2026-12-23 from `apps/poker/` of the private repo allenyan513/ligangyan-com-2026 (history kept via `git subtree split`; PRs #28-#33 there are the original reviews). The Python project now sits at the repo root. `package.json` exists only to keep the `pnpm poker:*` / `pnpm test:poker` shortcuts that the docs and the CLI messages refer to; each one is a plain `uv run ...`.
 
 ## Language
 
 Public repo, English first (since 2026-12-23): code, comments, docstrings, CLI output, the web page, tests, commit messages, PRs and issues are all in English. The only Chinese files are `README.zh-CN.md` and `web/README.zh-CN.md`, the original Chinese READMEs kept as a frozen snapshot; new documentation goes into the English READMEs. There is no i18n layer: do not add Chinese strings to code or the UI.
+
+## Docs
+
+`README.md` is the front page and stays short (since 2026-12-24): pitch, quick start, the opponents and headline results, the code map, links. The step-by-step write-ups with the measured numbers live in `docs/phase-<n>-*.md`, one file per phase; a new step or result is written there, and the README only gets a changed headline number or a new row. "Its README" in the notes below means that phase's file in `docs/`. The screenshot `docs/images/web-table.png` was taken from the local web table. Licence: Apache-2.0 (`LICENSE`, `NOTICE`).
 
 ## Project notes
 
