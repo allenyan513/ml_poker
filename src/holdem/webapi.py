@@ -2,7 +2,7 @@
 The page talks only to this.
 
     s = Session()
-    s.new_game('{"bots": ["t", "l"]}')   # pick opponents, stacks, blinds; deal the first hand
+    s.new_game('{"level": "pro", "opponents": 5}')   # pick the level, how many opponents, stacks, blinds; deal the first hand
     s.step()                              # let the next bot make one move (the page controls the pauses)
     s.act('{"kind": "raise", "amount": 12}')
     s.hint()                              # pot odds and advice on your turn; heads-up, also how the blueprint plays this spot
@@ -33,29 +33,34 @@ import json
 import random
 from dataclasses import asdict
 
-from .bots import STYLES, RandomBot
+from .bots import STYLES
 from .cards import code, describe, pretty
-from .cli import AI, DEAL_NAMES, STREET_NAMES, Table, _make_bot
+from .cli import AI, DEAL_NAMES, PRO, STREET_NAMES, Table, _make_bot
 from .game import Action, Game, IllegalAction
 from .odds import hint as make_hint
 
 HUMAN = 0  # you always sit in seat 0
 
-# The opponents you can pick. key is one letter, the same as --bots on the command line; r (Random) is web-only
-OPPONENTS = (
-    {"key": "c", "name": STYLES["c"].name, "about": "Rarely folds, rarely raises"},
-    {"key": "t", "name": STYLES["t"].name, "about": "Picks its hands, raises when it has one"},
-    {"key": "l", "name": STYLES["l"].name, "about": "Loves to raise, will bluff"},
-    {"key": "r", "name": "Random", "about": "Picks at random among the legal actions"},
-    {"key": "a", "name": AI.name, "about": "Learned by playing against itself; heads-up only", "heads_up_only": True},
+# The page picks a level, not single opponents. The level decides who sits down:
+#   pro     opponents that learned the game: clones of professional players; heads-up the Blueprint AI, which is stronger one-on-one
+#   casual  the three hand-written styles, drawn at random per seat and kept from you until the game is over
+#           (nobody at a real table has their style written on their face either)
+LEVELS = (
+    {"key": "pro", "name": "Pro", "about": "Opponents that learned the game: clones of professional players (heads-up: a self-taught AI)"},
+    {"key": "casual", "name": "Casual", "about": "Simpler hand-written opponents in three styles, drawn at random and revealed when the game ends"},
 )
-NAMES = {o["key"]: o["name"] for o in OPPONENTS}
-# The default opponent: its style is drawn at random and kept from you until the game is over (or you
-# click End). Nobody at a real table has their style written on their face either
-MYSTERY = {"key": "?", "name": "Mystery", "about": "Style drawn at random; revealed when this game ends"}
-MYSTERY_POOL = ("c", "t", "l")  # multi-player tables draw from these three; heads-up adds the Blueprint AI
-DEFAULTS = {"bots": ["?"], "stack": 200, "sb": 1, "bb": 2, "rebuy": True}
+CASUAL_POOL = ("c", "t", "l")
+NAMES = {"p": PRO.name, "a": AI.name, **{k: STYLES[k].name for k in CASUAL_POOL}}
+HIDDEN = "?"   # the key the page gets for a seat whose style is still secret
 MAX_BOTS = 5
+DEFAULTS = {"level": "pro", "opponents": MAX_BOTS, "stack": 200, "sb": 1, "bb": 2, "rebuy": True}   # a six-player table
+
+
+def seat_keys(level: str, n: int, rng: random.Random) -> list[str]:
+    """Who sits in the n opponent seats at this level (one letter each, as in --bots on the command line)."""
+    if level == "casual":
+        return [rng.choice(CASUAL_POOL) for _ in range(n)]
+    return ["a"] if n == 1 else ["p"] * n
 
 
 class WebError(ValueError):
@@ -98,19 +103,12 @@ def _int(value, name: str) -> int:
 def check_config(raw: dict) -> dict:
     """Fill in the defaults and check the game settings."""
     cfg = {**DEFAULTS, **{k: v for k, v in raw.items() if v is not None}}
-    bots = cfg["bots"]
-    if isinstance(bots, str):
-        bots = list(bots)
-    if not isinstance(bots, list) or not all(isinstance(b, str) for b in bots):
-        raise WebError("Opponents should be a list of letters, e.g. [\"t\", \"l\"]")
-    bots = [b.lower() for b in bots]
-    if not 1 <= len(bots) <= MAX_BOTS:
+    level = cfg["level"]
+    if level not in [lv["key"] for lv in LEVELS]:
+        raise WebError("Level can only be pro or casual")
+    opponents = _int(cfg["opponents"], "Number of opponents")
+    if not 1 <= opponents <= MAX_BOTS:
         raise WebError(f"Pick 1 to {MAX_BOTS} opponents")
-    if any(b not in NAMES and b != MYSTERY["key"] for b in bots):
-        raise WebError("Opponents can only be ? (Mystery), c (Calling station), t (Tight-aggressive), "
-                       "l (Loose-aggressive), r (Random), a (Blueprint AI)")
-    if "a" in bots and len(bots) > 1:
-        raise WebError("Blueprint AI only plays heads-up: it has to be the only opponent")
     stack, sb, bb = (_int(cfg[k], name) for k, name in
                      (("stack", "Starting stack"), ("sb", "Small blind"), ("bb", "Big blind")))
     if not 0 < sb <= bb <= stack:
@@ -118,7 +116,7 @@ def check_config(raw: dict) -> dict:
     if not isinstance(cfg["rebuy"], bool):
         raise WebError("Rebuy can only be true or false")
     seed = cfg.get("seed")
-    return {"bots": bots, "stack": stack, "sb": sb, "bb": bb, "rebuy": cfg["rebuy"],
+    return {"level": level, "opponents": opponents, "stack": stack, "sb": sb, "bb": bb, "rebuy": cfg["rebuy"],
             "seed": None if seed is None else _int(seed, "Random seed")}
 
 
@@ -137,8 +135,7 @@ class Session:
     @_reply
     def options(self) -> dict:
         """Choices and defaults for the game settings; the page draws its form from them."""
-        return {"opponents": list(OPPONENTS), "mystery": dict(MYSTERY), "defaults": dict(DEFAULTS),
-                "max_bots": MAX_BOTS}
+        return {"levels": list(LEVELS), "defaults": dict(DEFAULTS), "max_bots": MAX_BOTS}
 
     @_reply
     def new_game(self, config="{}") -> dict:
@@ -148,21 +145,17 @@ class Session:
         seed = cfg["seed"]
         if seed is None and self.seed is not None:
             seed = self.seed + self.game_no - 1
-        keys = cfg["bots"]
+        # Casual seats get their style drawn here, but what was drawn is not sent to the page until the game is over (see seats in _state)
+        keys = seat_keys(cfg["level"], cfg["opponents"], random.Random(seed))
+        self.hidden = cfg["level"] == "casual"
         names = ["You"] + (["Bot"] if len(keys) == 1 else [f"Bot {i + 1}" for i in range(len(keys))])
-        # "Mystery" opponents get their style drawn here, but what was drawn is not sent to the page (see seats in _state)
-        style_rng = random.Random(seed)
-        pool = MYSTERY_POOL + (("a",) if len(keys) == 1 else ())
-        self.hidden = [False] + [k == MYSTERY["key"] for k in keys]
-        keys = [style_rng.choice(pool) if k == MYSTERY["key"] else k for k in keys]
         self.config = cfg
         self.keys = [None] + keys
         self.buyins = [0] * (len(keys) + 1)  # how many times each seat has rebought
         self.ended = False
         self.game = Game(names, stack=cfg["stack"], sb=cfg["sb"], bb=cfg["bb"], seed=seed)
         bot_rng = random.Random(seed)
-        self.bots = [None] + [RandomBot(bot_rng.random()) if k == "r" else _make_bot(k, bot_rng.random())
-                              for k in keys]
+        self.bots = [None] + [_make_bot(k, bot_rng.random()) for k in keys]
         self.hint_rng = random.Random(seed)  # hints use their own random source, so they do not disturb the deal order
         self.stats = {"hands": 0, "won": 0, "biggest": 0}
         return self._deal()
@@ -186,7 +179,7 @@ class Session:
 
     @_reply
     def end(self) -> dict:
-        """End this game: no more actions after this, and only now are the mystery opponents' styles revealed."""
+        """End this game: no more actions after this, and only now are the casual opponents' styles revealed."""
         self._playing()
         self.ended = True
         return self._state([])
@@ -463,20 +456,19 @@ class Session:
         else:
             waiting = "you" if game.to_act == HUMAN else "bot"
 
-        def shown(i):  # a randomly drawn style may only be told once this game is over
-            return bool(over) or not self.hidden[i]
-
+        shown = bool(over) or not self.hidden   # a randomly drawn style may only be told once this game is over
+        level = next(lv for lv in LEVELS if lv["key"] == self.config["level"])
         return {
             "game_no": self.game_no,
+            "level": {"key": level["key"], "name": level["name"]},
             "hand_no": view.hand_no,
             "config": dict(self.config),
             "sb": view.sb, "bb": view.bb,
             "button": view.button, "sb_seat": game.sb_seat, "bb_seat": game.bb_seat,
             "street": view.street, "street_name": STREET_NAMES[view.street],
             "seats": [{"seat": i, "name": name,
-                       "key": "human" if i == HUMAN else self.keys[i] if shown(i) else MYSTERY["key"],
-                       "style": NAMES[self.keys[i]] if i != HUMAN and shown(i) else None,
-                       "mystery": self.hidden[i],
+                       "key": "human" if i == HUMAN else self.keys[i] if shown else HIDDEN,
+                       "style": NAMES[self.keys[i]] if i != HUMAN and shown else None,
                        "out": game.start_stacks[i] == 0}  # had no chips before this hand started: not dealt in
                       for i, name in enumerate(view.names)],
             "hole": [code(c) for c in view.hole],
