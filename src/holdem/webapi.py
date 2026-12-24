@@ -35,22 +35,29 @@ from dataclasses import asdict
 
 from .bots import STYLES
 from .cards import code, describe, pretty
-from .cli import AI, DEAL_NAMES, PRO, STREET_NAMES, Table, _make_bot
+from .cli import AI, DEAL_NAMES, STREET_NAMES, Table, _make_bot
+from .clone import PERSONAS, CloneBot
 from .game import Action, Game, IllegalAction
 from .odds import hint as make_hint
 
 HUMAN = 0  # you always sit in seat 0
 
 # The page picks a level, not single opponents. The level decides who sits down:
-#   pro     opponents that learned the game: clones of professional players; heads-up the Blueprint AI, which is stronger one-on-one
+#   pro     opponents that learned the game: clones of professional players, each with a character drawn at random
+#           (holdem/clone.py PERSONAS: the same network leaning looser, tighter, more passive, bigger); heads-up the
+#           Blueprint AI, which is stronger one-on-one
 #   casual  the three hand-written styles, drawn at random per seat and kept from you until the game is over
 #           (nobody at a real table has their style written on their face either)
 LEVELS = (
-    {"key": "pro", "name": "Pro", "about": "Opponents that learned the game: clones of professional players (heads-up: a self-taught AI)"},
+    {"key": "pro", "name": "Pro", "about": "Opponents that learned the game by copying professional players, each with its own character, "
+                                             "revealed when the game ends (heads-up: a self-taught AI)"},
     {"key": "casual", "name": "Casual", "about": "Simpler hand-written opponents in three styles, drawn at random and revealed when the game ends"},
 )
 CASUAL_POOL = ("c", "t", "l")
-NAMES = {"p": PRO.name, "a": AI.name, **{k: STYLES[k].name for k in CASUAL_POOL}}
+PRO_POOL = tuple(f"p:{key}" for key in PERSONAS)          # a seat key like p:maniac = the pro clone with that persona
+PRO_WEIGHTS = tuple(2 if key == "pro" else 1 for key in PERSONAS)   # the plain professional is twice as likely as each character
+NAMES = {"a": AI.name, **{k: STYLES[k].name for k in CASUAL_POOL},
+         **{f"p:{key}": persona.name for key, persona in PERSONAS.items()}}
 HIDDEN = "?"   # the key the page gets for a seat whose style is still secret
 MAX_BOTS = 5
 DEFAULTS = {"level": "pro", "opponents": MAX_BOTS, "stack": 200, "sb": 1, "bb": 2, "rebuy": True}   # a six-player table
@@ -60,7 +67,7 @@ def seat_keys(level: str, n: int, rng: random.Random) -> list[str]:
     """Who sits in the n opponent seats at this level (one letter each, as in --bots on the command line)."""
     if level == "casual":
         return [rng.choice(CASUAL_POOL) for _ in range(n)]
-    return ["a"] if n == 1 else ["p"] * n
+    return ["a"] if n == 1 else rng.choices(PRO_POOL, PRO_WEIGHTS, k=n)
 
 
 class WebError(ValueError):
@@ -145,9 +152,9 @@ class Session:
         seed = cfg["seed"]
         if seed is None and self.seed is not None:
             seed = self.seed + self.game_no - 1
-        # Casual seats get their style drawn here, but what was drawn is not sent to the page until the game is over (see seats in _state)
+        # Styles and characters are drawn here, but what was drawn is not sent to the page until the game is over (see seats in _state)
         keys = seat_keys(cfg["level"], cfg["opponents"], random.Random(seed))
-        self.hidden = cfg["level"] == "casual"
+        self.hidden = keys != ["a"]               # only the heads-up Blueprint AI is announced: there was nothing to draw
         names = ["You"] + (["Bot"] if len(keys) == 1 else [f"Bot {i + 1}" for i in range(len(keys))])
         self.config = cfg
         self.keys = [None] + keys
@@ -155,7 +162,8 @@ class Session:
         self.ended = False
         self.game = Game(names, stack=cfg["stack"], sb=cfg["sb"], bb=cfg["bb"], seed=seed)
         bot_rng = random.Random(seed)
-        self.bots = [None] + [_make_bot(k, bot_rng.random()) for k in keys]
+        self.bots = [None] + [CloneBot.load(bot_rng.random(), persona=k[2:]) if k.startswith("p:") else _make_bot(k, bot_rng.random())
+                              for k in keys]
         self.hint_rng = random.Random(seed)  # hints use their own random source, so they do not disturb the deal order
         self.stats = {"hands": 0, "won": 0, "biggest": 0}
         return self._deal()
@@ -179,7 +187,7 @@ class Session:
 
     @_reply
     def end(self) -> dict:
-        """End this game: no more actions after this, and only now are the casual opponents' styles revealed."""
+        """End this game: no more actions after this, and only now are the opponents' styles and characters revealed."""
         self._playing()
         self.ended = True
         return self._state([])

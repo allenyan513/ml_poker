@@ -283,7 +283,7 @@ def test_options_list_matches_what_new_game_accepts():
     assert opts["defaults"]["level"] == "pro" and opts["defaults"]["opponents"] == 5 and opts["defaults"]["rebuy"] is True
     first = json.loads(Session(seed=1).new_game("{}"))           # nothing filled in: a six-player table, Pro level
     assert first["ok"] and first["level"] == {"key": "pro", "name": "Pro"}
-    assert [seat["style"] for seat in first["seats"]] == [None] + ["Pro clone"] * 5
+    assert [(seat["key"], seat["style"]) for seat in first["seats"][1:]] == [("?", None)] * 5   # characters are drawn, not announced
     for lv in opts["levels"]:
         for n in range(1, opts["max_bots"] + 1):
             assert json.loads(Session(seed=1).new_game(json.dumps({"level": lv["key"], "opponents": n})))["ok"]
@@ -294,8 +294,13 @@ def test_levels_decide_who_sits_down():
     from holdem.agent import BlueprintBot
     from holdem.bots import Bot
     from holdem.clone import CloneBot
-    assert webapi.seat_keys("pro", 1, random.Random(1)) == ["a"] and webapi.seat_keys("pro", 4, random.Random(1)) == ["p"] * 4
-    drawn = set()
+    assert webapi.seat_keys("pro", 1, random.Random(1)) == ["a"] and True
+    drawn, characters = set(), set()
+    for seed in range(40):
+        keys = webapi.seat_keys("pro", 5, random.Random(seed))
+        assert len(keys) == 5 and set(keys) <= set(webapi.PRO_POOL)
+        characters |= set(keys)
+    assert characters == {"p:pro", "p:maniac", "p:station", "p:rock", "p:gambler"}
     for seed in range(20):
         keys = webapi.seat_keys("casual", 5, random.Random(seed))
         assert len(keys) == 5 and set(keys) <= {"c", "t", "l"}
@@ -305,7 +310,7 @@ def test_levels_decide_who_sits_down():
     s.new_game('{"level": "pro", "opponents": 1}')
     assert isinstance(s.bots[1], BlueprintBot)
     s.new_game('{"level": "pro", "opponents": 3}')
-    assert all(isinstance(bot, CloneBot) for bot in s.bots[1:])
+    assert all(isinstance(bot, CloneBot) and "p:" + bot.persona.key == key for bot, key in zip(s.bots[1:], s.keys[1:]))
     s.new_game('{"level": "casual", "opponents": 5}')
     assert all(isinstance(bot, Bot) for bot in s.bots[1:])
 
@@ -353,16 +358,17 @@ def test_rebuy_gives_a_fresh_stack_between_hands():
     assert sum(r["table"]["stacks"]) == 20 * (3 + sum(seen))
 
 
-def test_casual_styles_stay_secret_until_the_game_is_over():
-    """Casual: while playing, the drawn styles are nowhere in the replies; they are revealed only after the game ends.
-    Pro: the opponents are named from the first reply."""
-    secret = {webapi.NAMES[k] for k in webapi.CASUAL_POOL}
+def test_drawn_styles_stay_secret_until_the_game_is_over():
+    """Whatever was drawn (a rule-based style, a clone's character) is nowhere in the replies while playing; it is
+    revealed only after the game ends. Only the heads-up Blueprint AI, which is not drawn, is named from the start."""
+    from holdem.clone import PERSONAS
+    secret = {webapi.NAMES[k] for k in webapi.CASUAL_POOL} | {p.name for p in PERSONAS.values()}
     for seed in range(6):
         for level, n in SETUPS:
             s = Session(seed=seed)
             for r in replies(s, {"level": level, "opponents": n, "rebuy": True}, random.Random(seed), hands=4):
                 assert r["level"]["key"] == level and len(r["seats"]) == n + 1
-                if level == "casual":
+                if (level, n) != ("pro", 1):
                     assert all((seat["key"], seat["style"]) == ("?", None) for seat in r["seats"][1:])
                     assert not any(name in text for text in strings(r) for name in secret), r
                 else:

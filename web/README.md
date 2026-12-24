@@ -32,7 +32,8 @@ that every local file the page refers to is in `dist/`).
 
 - **Starting a game**: pick a level and 1 to 5 opponents (default: Pro, 5 opponents, a six-player table).
   **Pro**: opponents that learned the game. With two or more opponents they are Pro clones (a network that copies professional
-  players, computed in plain Python by `holdem/clone.py`); heads-up it is the Blueprint AI, which is stronger one-on-one.
+  players, computed in plain Python by `holdem/clone.py`), each with a character drawn at random (Solid pro / Maniac /
+  Calling station / Rock / Gambler) and kept from you until the game is over; heads-up it is the Blueprint AI, which is stronger one-on-one.
   **Casual**: the three rule-based styles (Calling station / Tight-aggressive / Loose-aggressive), drawn at random for each seat
   and kept from you until the game is over (or you click "End").
   Starting stack 50 / 100 / 200 bb (default 100), blinds 1/2, 5/10, 25/50 (default 1/2). The settings are saved in
@@ -102,7 +103,7 @@ JSON strings in and out; a request that cannot be done returns `{"ok": false, "e
 | `act(action)` | Your action: `{"kind": "fold" \| "check" \| "call" \| "raise", "amount": what to raise to}`. |
 | `hint()` | The hint when it is your turn (the result of `odds.hint`). One more item, `blueprint`: heads-up it is `{"mix": [{kind, amount, label, share}, …]}`, the share of each action the blueprint plays in this spot (using the blueprint bot's `locate` / `probs` / `realize`; abstract actions that land on the same real action are merged); when nothing can be looked up `mix` is `null` and `why` is `table` (not heads-up) / `off_tree` / `unseen`. |
 | `next_hand()` | Deals the next hand; with rebuy allowed, players who are out of chips first get a fresh starting stack (`rebuy` events). |
-| `end()` | Ends this game: no more actions after this, and only now do the Casual opponents' styles appear in `seats`. |
+| `end()` | Ends this game: no more actions after this, and only now do the drawn styles and characters appear in `seats`. |
 | `state()` | The current state, without advancing the game. |
 
 Every method that advances the game returns the same kind of reply:
@@ -149,10 +150,10 @@ pause left sleeping from an old game wakes up, sees the number no longer matches
    Other players' hole cards appear only after the showdown event; folded cards and undealt board cards never appear.
    The tests go through every reply of whole games; the source of `webapi.py` is also not allowed to contain the names of
    the attributes where the engine keeps hole cards and the deck.
-2. **Hints use only your `View`**: what `hint()` passes to `odds.hint` and to the blueprint is exactly `game.view(0)`; at the Casual level the style names cannot be found in the hint reply either.
+2. **Hints use only your `View`**: what `hint()` passes to `odds.hint` and to the blueprint is exactly `game.view(0)`; while styles are secret, their names cannot be found in the hint reply either.
 3. **Chips are conserved**: in the `table` on every event, all stacks + the pot = starting stack × (number of players + total number of rebuys); the `table` derived from events equals the real state in the engine, item by item.
 4. **Errors do not change state**: a wrong amount, acting out of turn, invalid JSON or invalid settings only return the reason.
-5. **A Casual opponent's style does not leak early**: until the game is over, the seat's `key` in replies is `?`, its `style` is empty, and none of the three style names can be found in any text.
+5. **A drawn style or character does not leak early**: until the game is over, the seat's `key` in replies is `?`, its `style` is empty, and none of the style or character names can be found in any text. Only the heads-up Blueprint AI, which is not drawn, is named from the start.
 6. **No PyTorch, no numpy**: a subprocess test plays a default game through `Session` and checks that neither was imported.
 
 `game.py` `odds.py` `bots.py` `agent.py` `cli.py` were not changed by a single line; `webapi.py` borrows a few ready-made

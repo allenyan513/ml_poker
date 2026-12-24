@@ -1049,6 +1049,7 @@ git clone --depth 1 https://github.com/uoftcprg/phh-dataset data/phh/phh-dataset
 uv run python -m holdem.phh        # replay them on our engine and check the final stacks
 pnpm poker:clone --train           # train a clone of the professionals (about 5 seconds); --who pluribus or --who MrBlue for others
 pnpm poker:clone --style           # style numbers: the real players next to six clones playing each other
+pnpm poker:clone --personas        # style numbers of the five characters (step 3)
 pnpm poker:clone --export          # write the trained clone as src/holdem/data/clone.json.gz (the file the game ships)
 pnpm poker --bots ppppp            # sit down at a six-player table with five of them (the letter p mixes with c / t / l; no PyTorch needed)
 ```
@@ -1140,11 +1141,44 @@ and `deep/clone.py` imports it for training, so the network is shown the same in
 - **Same answers**: over 597 decisions the largest difference to PyTorch in any probability is 0.00001 (the file keeps 6 digits); a test compares the two.
 - **Speed**: 0.9 ms per decision on the command line (not timed inside the browser; the table shows no delay).
 - **The web table now asks for a level instead of single opponents**, and starts as a six-player table at the first one:
-  **Pro** seats opponents that learned the game (pro clones; heads-up the Blueprint AI, which is stronger one-on-one),
+  **Pro** seats opponents that learned the game (pro clones, since step 3 each with a character; heads-up the Blueprint AI, which is stronger one-on-one),
   **Casual** seats the three rule-based styles, drawn at random per seat and revealed when the game ends.
   The random bot is no longer offered on the web; it stays in the code as a yardstick.
 
-Honest limit: at the Pro level the five opponents are five copies of one network. They differ only by the dice, not by character.
+### Step 3: one network, five characters (`PERSONAS` in `clone.py`)
+
+The clone copies 13 professionals who all play alike, so a table of clones was five copies of one solid player.
+Until there is data with really different people in it, characters are made by leaning the one network we have:
+
+```
+network: one score per action  ->  + the persona's fixed numbers  ->  probabilities  ->  roll the dice
+                                     Maniac:  fold -2, every raise +2, bigger sizes up to +3
+                                     Rock:    fold +2
+```
+
+Adding 1 to a score makes that action 2.7 times more likely against the others, whatever the cards. So which hands are good
+and which spots are dangerous is still the professionals' judgement; the persona only leans it. A maniac still folds 7-2 more
+often than aces. These numbers are **set by hand, not learned from anyone**; they were tuned with the style yardstick until
+each character's numbers looked like its name (`pnpm poker:clone --personas`, one persona at a table with five solid pros, 3,000 hands each):
+
+| | Solid pro | Maniac | Calling station | Rock | Gambler |
+|---|---|---|---|---|---|
+| Plays the hand | 26% | 46% | 49% | 17% | 25% |
+| Raises preflop | 18% | 42% | 17% | 12% | 20% |
+| 3-bets | 9% | 41% | 2% | 5% | 18% |
+| Bets when checked to, after the flop | 34% | 60% | 4% | 27% | 28% |
+| Folds to a bet, after the flop | 52% | 37% | 17% | 65% | 43% |
+| Typical bet after the flop | 0.57 pot | 0.75 pot | 0.65 pot | 0.55 pot | 1.14 pot |
+| Bets bigger than the pot | 9% | 34% | 13% | 9% | 59% |
+
+The Maniac and the Gambler may also size a raise up to 8 pots (the others stop at 4), so opening raises of 10 or 20 big blinds
+now happen, rarely: 2 of the Gambler's 362 opens in 3,000 hands were 10 bb or more, the largest 20 bb; the solid pro never opened above 4.1 bb.
+
+On the web, each Pro seat draws a character (the solid pro is twice as likely as each of the others) and, as at the Casual level,
+it is revealed only when the game ends.
+
+Honest limits: the characters are caricatures drawn with five numbers, the same lean on every street and in every spot; a real
+loose player is not loose in the same way everywhere. How strong each one is was not measured (the Maniac and the Calling station surely lose chips). They differ only by the dice, not by character.
 
 **Next**: the large online collection in the same dataset (36 million hands of ordinary players from 2009, including six-player tables), grouped by style
 (loose, tight, passive, wild), one clone per group. Two things have to be checked in the files first: whether a player keeps one id across hands, and how much of the hole cards is visible.
