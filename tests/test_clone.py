@@ -6,7 +6,7 @@ import sys
 import pytest
 
 from holdem import cli
-from holdem.clone import OUTPUTS, CloneBot, allowed, choose, shipped_path
+from holdem.clone import ALLIN, FIRST, OUTPUTS, PASS, PERSONAS, CloneBot, allowed, choose, shipped_path
 from holdem.game import Game
 
 
@@ -35,6 +35,38 @@ def test_shipped_clone_plays_legal_hands_at_every_table_size():
 def test_choose_ignores_illegal_cells():
     probs = choose([5.0, 1.0, 1.0], [False, True, True])
     assert probs == [0.0, 0.5, 0.5]
+
+
+def test_personas_lean_the_same_network():
+    """A persona adds fixed numbers to the scores: same cards, same network, different leanings. Illegal cells stay at 0."""
+    assert list(PERSONAS) == ["pro", "maniac", "station", "rock", "gambler"] and not any(PERSONAS["pro"].bias)
+    assert choose([0.0, 0.0], [True, True], [1.0, 0.0])[0] == pytest.approx(2.718281828 / 3.718281828)
+    bots = {key: CloneBot.load(seed=1, persona=key) for key in PERSONAS}
+    total = dict.fromkeys(PERSONAS, None)
+    spots = 0
+    game = Game([f"p{i}" for i in range(6)], stack=200, sb=1, bb=2, seed=5)
+    driver = CloneBot.load(seed=9)
+    for _ in range(40):
+        game.stacks = [200] * 6
+        game.start_hand()
+        while not game.hand_over:
+            view = game.view(game.to_act)
+            if view.legal.fold and view.legal.raise_max:
+                spots += 1
+                for key, bot in bots.items():
+                    probs = bot.probs(view)
+                    assert sum(probs) == pytest.approx(1) and all(p == 0 for p, ok in zip(probs, allowed(view)) if not ok)
+                    fold, call, raises, big = probs[0], probs[PASS], sum(probs[FIRST:]), sum(probs[FIRST + 5:])
+                    total[key] = [a + b for a, b in zip(total[key] or [0] * 4, (fold, call, raises, big))]
+                    action = bot.act(view)                               # sized by the persona's own top, still legal
+                    assert action.kind != "raise" or view.legal.raise_min <= action.amount <= view.legal.raise_max
+            game.apply(driver.act(view))
+    fold, call, raises, big = ({key: total[key][i] / spots for key in PERSONAS} for i in range(4))
+    assert spots > 100
+    assert fold["rock"] > fold["pro"] > fold["maniac"] and fold["pro"] > fold["station"]
+    assert raises["maniac"] > raises["pro"] > raises["station"] and call["station"] > call["pro"]
+    assert big["gambler"] > 3 * big["pro"] and big["maniac"] > big["pro"]
+    assert ALLIN == OUTPUTS - 1
 
 
 def test_command_line_letter_p_needs_no_torch():

@@ -738,7 +738,7 @@ function openSummary(title, st) {
     ['Chips', `${st.buyins > 1 ? `${st.buyins} buy-ins, ${st.paid} in total` : st.start} → ${st.now} <span class="${cls}">${signed(st.net)}</span>`],
     ['In big blinds', `${signed(st.net_bb, 1)} bb`],
   ];
-  // Casual opponents: the game is over, so only now do we learn which style sat where
+  // The game is over, so only now do we learn which style or character sat where
   const rivals = S.seats.slice(1);
   if (rivals.every((seat) => seat.style)) {
     const same = rivals.every((seat) => seat.style === rivals[0].style);

@@ -205,6 +205,7 @@ class CloneBot(table.CloneBot):
 
     def __init__(self, net: nn.Module, seed: int | float | None = None, who: str = "pros"):
         self.net, self.rng, self.who = net.eval(), random.Random(seed), who
+        self.persona = table.PERSONAS["pro"]
 
     @classmethod
     def load(cls, who: str = "pros", seed=None, path: Path | None = None) -> "CloneBot":
@@ -328,6 +329,8 @@ def main(argv=None, out=None) -> None:
     p.add_argument("--train", nargs="?", const=15, type=int, metavar="EPOCHS", help="train a clone (default 15 passes over the data)")
     p.add_argument("--style", nargs="?", const=3000, type=int, metavar="HANDS",
                    help="style numbers: the real players next to six clones playing HANDS hands against each other")
+    p.add_argument("--personas", nargs="?", const=3000, type=int, metavar="HANDS",
+                   help="style numbers of each character (holdem/clone.py PERSONAS): one of them at a table with five solid pros, HANDS hands each")
     p.add_argument("--export", action="store_true",
                    help="write the trained clone as src/holdem/data/clone.json.gz, the file the game ships and plays without PyTorch")
     p.add_argument("--who", default="pros", help="whom to copy: pros (all the humans, default), pluribus, or one name such as MrBlue")
@@ -339,6 +342,16 @@ def main(argv=None, out=None) -> None:
 
     def say(text: str = "") -> None:
         print(text, file=out, flush=True)
+
+    if args.personas:
+        columns = []
+        for key, persona in table.PERSONAS.items():
+            played = selfplay(lambda seat, seed: table.CloneBot.load(seed, persona=key if seat == 0 else "pro"),
+                              args.personas, seed=args.seed)
+            columns.append((persona.name, style(played, lambda name: name == "clone1")))
+        say(f"The shipped clone with each persona in seat 1, five solid pros in the other seats, {args.personas:,} hands each.")
+        show_style(say, columns)
+        return
 
     if args.export:
         path = model_path(args.who)
