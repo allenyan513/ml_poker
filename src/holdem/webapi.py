@@ -246,9 +246,10 @@ class Session:
         node = bot.locate(view)                         # map this hand's public actions onto the blueprint's betting tree
         if node is None:
             return {"mix": None, "why": "off_tree"}    # e.g. more raises on one street than the blueprint knows
+        chart = self._chart(bot, view, node) if view.street == 0 else None
         probs = bot.probs(view, node)
         if not probs:
-            return {"mix": None, "why": "unseen"}      # training never reached this spot
+            return {"mix": None, "why": "unseen", "chart": chart}   # training never reached this spot
         lg = view.legal
         total = sum(probs.values())
         merged: dict[tuple[str, int], float] = {}
@@ -265,7 +266,32 @@ class Session:
             else:
                 label = {"fold": "Fold", "check": "Check", "call": f"Call {lg.call}"}[kind]
             mix.append({"kind": kind, "amount": to, "label": label, "share": round(share, 3)})
-        return {"mix": mix, "why": None, "name": bot.name}
+        return {"mix": mix, "why": None, "name": bot.name, "chart": chart}
+
+    @staticmethod
+    def _chart(bot, view, node) -> dict:
+        """The blueprint's whole preflop range at this spot: what it does with each of the 169 starting hands.
+
+        A 13 x 13 grid, ranks A to 2 down and across: pairs on the diagonal, suited hands above it, offsuit below.
+        Each cell is [fold, check or call, raise, all-in] in per mille, or None for a hand training never brought here.
+        It is the strategy of your own seat for every hand you could hold, so it says nothing about the opponent's cards;
+        "hand" names the cell you are in.
+        """
+        from .preflop import CLASSES, hand_class
+        ranks = "AKQJT98765432"
+        cells: list[list[list[int] | None]] = [[None] * 13 for _ in range(13)]
+        for name in CLASSES:
+            hi, lo = ranks.index(name[0]), ranks.index(name[1])
+            r, c = (hi, lo) if name.endswith("s") or hi == lo else (lo, hi)
+            probs = bot.strategy.get(f"{name}:{node.history}")
+            if not probs:
+                continue
+            total = sum(probs.values())
+            share = [0.0, 0.0, 0.0, 0.0]
+            for a, weight in probs.items():
+                share[0 if a == "f" else 1 if a in "xc" else 3 if a == "a" else 2] += weight / total
+            cells[r][c] = [round(v * 1000) for v in share]
+        return {"hand": hand_class(*view.hole), "passive": "call" if view.legal.call else "check", "cells": cells}
 
     @_reply
     def state(self) -> dict:

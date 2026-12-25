@@ -402,3 +402,31 @@ def test_the_web_table_never_loads_torch():
             "while r['waiting'] == 'bot': r = json.loads(s.step())\n"
             "assert r['ok'] and not {'torch', 'numpy'} & set(sys.modules)")
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_heads_up_preflop_hint_carries_the_blueprints_whole_range(monkeypatch):
+    # Preflop, the hint also has the 13 x 13 chart: the blueprint's play with every starting hand at this spot
+    from holdem.preflop import hand_class
+
+    monkeypatch.setattr(webapi, "make_hint", lambda view, rng, iters, real=webapi.make_hint: real(view, rng, 100))
+    s = Session(seed=11)
+    charts = later = 0
+    for r in replies(s, {"level": "casual", "opponents": 1, "stack": 200}, random.Random(11), hands=25):
+        if r["waiting"] != "you":
+            continue
+        view = s.game.view(0)
+        bp = json.loads(s.hint())["hint"]["blueprint"]
+        if view.street > 0 or bp["why"] == "off_tree":
+            assert bp.get("chart") is None                    # after the flop there is no starting-hand chart
+            later += 1
+            continue
+        chart = bp["chart"]
+        assert chart["hand"] == hand_class(*view.hole)
+        assert chart["passive"] == ("call" if view.legal.call else "check")
+        assert len(chart["cells"]) == 13 and all(len(row) == 13 for row in chart["cells"])
+        filled = [cell for row in chart["cells"] for cell in row if cell]
+        assert len(filled) > 100 and all(len(cell) == 4 and abs(sum(cell) - 1000) <= 2 for cell in filled)
+        if not view.legal.call:
+            assert all(cell[0] == 0 for cell in filled)       # nobody folds when checking is free
+        charts += 1
+    assert charts >= 5 and later >= 5

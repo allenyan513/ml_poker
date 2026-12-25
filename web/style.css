@@ -411,6 +411,30 @@ select {
 .facts dd small { display: block; font-size: 0.75rem; color: var(--muted); }
 .hint-note { margin: 0.6rem 0 0; font-size: 0.75rem; color: var(--muted); }
 
+/* Range table: 13 x 13 starting hands, each square split by the share of each action */
+.range {
+  --range-allin: #b3261e;
+  --range-raise: #e8833a;
+  --range-passive: #3f9b6c;
+  --range-fold: #5d6b7a;
+  margin: 0 0 0.7rem;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--rule);
+  border-radius: 0.5rem;
+}
+.range summary { cursor: pointer; font-size: 0.875rem; font-weight: 600; }
+.range summary small { margin-left: 0.3em; font-size: 0.75rem; font-weight: 400; color: var(--muted); }
+.range-grid { display: grid; grid-template-columns: 0.9rem repeat(13, minmax(0, 1fr)); gap: 1px; margin-top: 0.6rem; max-width: 22rem; }
+.range-rank { display: grid; place-items: center; font-family: var(--font-mono); font-size: 0.625rem; color: var(--muted); }
+.range-cell { display: block; aspect-ratio: 1; border-radius: 2px; }
+.range-cell.blank { background: var(--rule); }
+.range-cell.mine { outline: 2px solid var(--ink); outline-offset: 0; position: relative; z-index: 1; }
+.range-cell:hover { outline: 2px solid var(--accent); position: relative; z-index: 2; }
+.range-line { margin: 0.5rem 0 0; font-size: 0.8125rem; min-height: 1.2em; }
+.range-legend { display: flex; flex-wrap: wrap; gap: 0.2rem 0.75rem; margin: 0.4rem 0 0; font-size: 0.75rem; color: var(--ink-2); }
+.range-legend span { display: inline-flex; align-items: center; gap: 0.3rem; }
+.range-legend i { width: 0.65rem; height: 0.65rem; border-radius: 2px; }
+
 #log { list-style: none; margin: 0; padding: 0; max-height: 19rem; overflow-y: auto; font-size: 0.8125rem; }
 #log li { padding: 0.1rem 0; color: var(--ink-2); }
 #log li.head { margin-top: 0.45rem; padding-top: 0.4rem; border-top: 1px solid var(--rule); color: var(--ink); font-weight: 600; }
@@ -459,6 +483,7 @@ select {
   .panel { display: flex; flex-direction: column; min-height: 0; }
   .panel header { flex: none; }
   #hint-panel { flex: 0 1 auto; max-height: 58%; }
+  #hint-panel:has(.range[open]) { max-height: calc(100% - 13rem); } /* an open range table takes room from the log */
   #hint { min-height: 0; overflow-y: auto; }
   #log-panel { flex: 1 1 8rem; }
   #log { flex: 1; min-height: 0; max-height: none; }
@@ -580,6 +605,7 @@ select {
   .panel { display: flex; flex-direction: column; min-height: 0; }
   .panel header { flex: none; }
   #hint-panel { flex: 0 1 auto; max-height: 55%; }
+  #hint-panel:has(.range[open]) { max-height: calc(100% - 13rem); } /* an open range table takes room from the log */
   #hint { min-height: 0; overflow-y: auto; }
   #log-panel { flex: 1 1 8rem; }
   #log { flex: 1; min-height: 0; max-height: none; }

@@ -505,6 +505,53 @@ function clearHint() {
   $('hint-brief').textContent = '';
 }
 
+// ---- range table: the blueprint's play with every starting hand at this preflop spot ----
+const RANKS = 'AKQJT98765432';
+const PARTS = [['allin', 'All-in', 3], ['raise', 'Raise', 2], ['passive', '', 1], ['fold', 'Fold', 0]]; // drawn left to right in a cell
+let rangeOpen = localStorage.getItem('poker.range') === 'open';
+let chartNow = null;
+
+/** Row r, column c of the chart: pairs on the diagonal, suited hands above it, offsuit below. */
+const cellName = (r, c) => (r === c ? RANKS[r] + RANKS[c] : r < c ? `${RANKS[r]}${RANKS[c]}s` : `${RANKS[c]}${RANKS[r]}o`);
+
+function rangeLine(chart, r, c) {
+  const cell = chart.cells[r][c];
+  const name = cellName(r, c);
+  if (!cell) return `<b>${name}</b> never reached in training`;
+  const passive = chart.passive === 'call' ? 'Call' : 'Check';
+  const parts = PARTS.map(([key, label, i]) => [key === 'passive' ? passive : label, cell[i]]).filter(([, v]) => v >= 5);
+  return `<b>${name}</b>${name === chart.hand ? ' (your hand)' : ''} · ${parts.map(([label, v]) => `${label} ${Math.round(v / 10)}%`).join(' · ')}`;
+}
+
+function rangeHtml(chart) {
+  const passive = chart.passive === 'call' ? 'Call' : 'Check';
+  let cells = '<span></span>' + [...RANKS].map((k) => `<span class="range-rank">${k}</span>`).join('');
+  let mine = [0, 0];
+  chart.cells.forEach((row, r) => {
+    cells += `<span class="range-rank">${RANKS[r]}</span>`;
+    row.forEach((cell, c) => {
+      const name = cellName(r, c);
+      if (name === chart.hand) mine = [r, c];
+      let at = 0;
+      const stops = cell ? PARTS.map(([key, , i]) => {
+        const from = at;
+        at += cell[i] / 10;
+        return `var(--range-${key}) ${from}% ${at}%`;
+      }).join(', ') : '';
+      const paint = cell ? ` style="background: linear-gradient(to right, ${stops})"` : '';
+      cells += `<i class="range-cell${name === chart.hand ? ' mine' : ''}${cell ? '' : ' blank'}" data-r="${r}" data-c="${c}"${paint}></i>`;
+    });
+  });
+  const legend = PARTS.map(([key, label]) => `<span><i style="background: var(--range-${key})"></i>${key === 'passive' ? passive : label}</span>`).join('');
+  return `<details class="range"${rangeOpen ? ' open' : ''}>
+      <summary>Range table <small>the Blueprint AI with every starting hand here</small></summary>
+      <div class="range-grid" role="img" aria-label="The Blueprint AI's play with each of the 169 starting hands at this spot">${cells}</div>
+      <p class="range-line" id="range-line">${rangeLine(chart, mine[0], mine[1])}</p>
+      <p class="range-legend">${legend}</p>
+      <p class="hint-note">Pairs run down the diagonal, suited hands are above it, offsuit hands below. Point at a square to read it; yours has the outline. This is how this site's AI plays, not a solver's answer: it trained for 16 minutes at 100 big blinds, so single squares can be off.</p>
+    </details>`;
+}
+
 function showHint() {
   if (!hintOn || !S || S.waiting !== 'you' || $('actions').hidden) return;
   const reply = call('hint');
@@ -526,6 +573,8 @@ function showHint() {
   }
   // Heads-up, the share of each action the Blueprint AI plays in this spot: it comes first; the advice worked out from pot odds moves to the second line
   const mix = h.blueprint && h.blueprint.mix;
+  chartNow = (h.blueprint && h.blueprint.chart) || null;
+  const range = chartNow ? rangeHtml(chartNow) : '';
   const top = mix && mix[0];
   const odds = `equity ${pct(h.equity)}${h.to_call ? `, need ${pct(h.need)}` : ''}`;
   // On a narrow screen the hint panel sits below the table, so the action bar keeps one line with the essentials
@@ -554,6 +603,7 @@ function showHint() {
     <div class="meter" title="Estimated equity ${pct(h.equity)}">
       <div class="fill ${short ? 'short' : ''}" style="width:${h.equity * 100}%"></div>${need}
     </div>
+    ${range}
     <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
     <p class="hint-note">Equity is simulated ${h.assume}; when an opponent bets big, the real number is lower.</p>${tail}`;
 }
@@ -563,6 +613,19 @@ $('hint').addEventListener('click', (e) => {
   const row = e.target.closest('.mix-row[data-to]');
   if (row && S && S.waiting === 'you' && !$('raise').hidden && S.legal.raise_min < S.legal.raise_max) setRaise(row.dataset.to);
 });
+
+// Range table: pointing at (or tapping) a square reads it out below the grid; opening and closing is remembered
+function readCell(e) {
+  const cell = e.target.closest && e.target.closest('.range-cell');
+  if (cell && chartNow && $('range-line')) $('range-line').innerHTML = rangeLine(chartNow, +cell.dataset.r, +cell.dataset.c);
+}
+$('hint').addEventListener('pointerover', readCell);
+$('hint').addEventListener('click', readCell);
+$('hint').addEventListener('toggle', (e) => {
+  if (!e.target.classList || !e.target.classList.contains('range')) return;
+  rangeOpen = e.target.open;
+  localStorage.setItem('poker.range', rangeOpen ? 'open' : 'closed');
+}, true);
 
 $('btn-hint').addEventListener('click', () => {
   hintOn = !hintOn;

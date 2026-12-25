@@ -135,6 +135,10 @@ pause left sleeping from an old game wakes up, sees the number no longer matches
   never scrolls. The table takes whatever height is left between the top bar and the action bar; the hint and the hand log
   sit in a right column and scroll inside their own boxes (the log stays on its newest line, also when the hint grows and
   squeezes it: a `ResizeObserver` in `main.js`). Under 820px of height the shortcut list is hidden to make room.
+- **Range table** (heads-up, preflop): a collapsible 13×13 chart in the hint showing what the Blueprint AI does with every
+  starting hand at the spot you are in. Pairs run down the diagonal, suited hands above it, offsuit below; each square is
+  split by the share of all-in / raise / check or call / fold, your own hand has an outline, and pointing at a square
+  reads out its numbers. It is this site's AI, trained for 16 minutes at 100 big blinds, not a solver's answer.
 - **Phones always get the horizontal layout.** Held sideways (a screen at most 520px tall), the table fills the left
   and a narrow right column holds the two top-bar buttons and the action bar, with its buttons stacked; the text size
   follows the screen height, so everything shrinks together. Held upright, the whole page is turned a quarter (CSS
