@@ -975,14 +975,17 @@ function renderSetup() {
     return `<div class="level${k ? ' on' : ''}">
         <div class="level-text"><b>${lv.name}</b><small>${lv.about}</small></div>
         <div class="stepper">
-          <button type="button" data-level="${lv.key}" data-by="-1" aria-label="One ${lv.name} opponent fewer" ${k === 0 || n === 1 ? 'disabled' : ''}>−</button>
+          <button type="button" data-level="${lv.key}" data-by="-1" aria-label="One ${lv.name} opponent fewer" ${k === 0 ? 'disabled' : ''}>−</button>
           <output aria-label="${lv.name} opponents">${k}</output>
           <button type="button" data-level="${lv.key}" data-by="1" aria-label="One more ${lv.name} opponent" ${n >= OPTIONS.max_bots ? 'disabled' : ''}>+</button>
         </div>
       </div>`;
   }).join('');
-  $('setup-sub').textContent = n === 1 ? 'Heads-up' : `${n + 1} players`;
-  $('setup-start').textContent = n === 1 ? 'Start heads-up' : `Start with ${n + 1} players`;
+  // Every row can go down to zero, so you can move from one level to another in any order; with nobody picked the
+  // game just cannot start
+  $('setup-sub').textContent = n === 0 ? 'No opponents' : n === 1 ? 'Heads-up' : `${n + 1} players`;
+  $('setup-start').textContent = n === 0 ? 'Pick an opponent' : n === 1 ? 'Start heads-up' : `Start with ${n + 1} players`;
+  $('setup-start').disabled = n === 0;
   $('rebuy').checked = draft.rebuy;
   const [sb, bb] = BLINDS[draft.blind];
   $('more-now').textContent = `Stack ${draft.stackBB * bb} · Blinds ${sb}/${bb} · Rebuy ${draft.rebuy ? 'on' : 'off'}`;
@@ -998,7 +1001,7 @@ $('levels').addEventListener('click', (e) => {
   const { level, by } = button.dataset;
   const next = draft.counts[level] + Number(by);
   const all = total() + Number(by);
-  if (next < 0 || all < 1 || all > OPTIONS.max_bots) return;
+  if (next < 0 || all > OPTIONS.max_bots) return;
   draft.counts[level] = next;
   renderSetup();
   $('levels').querySelector(`button[data-level="${level}"][data-by="${by}"]:not(:disabled)`)?.focus(); // the row was redrawn: keep the keyboard on the same button
@@ -1012,6 +1015,7 @@ $('setup-form').addEventListener('change', (e) => {
 $('setup-cancel').addEventListener('click', () => { $('setup').hidden = true; });
 $('setup-form').addEventListener('submit', (e) => {
   e.preventDefault();
+  if (total() === 0) return;
   const [sb, bb] = BLINDS[draft.blind];
   const before = config;
   // hardest first, so the seats next to you get the hardest opponents; who they are is still drawn by Python

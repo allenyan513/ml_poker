@@ -396,6 +396,7 @@ main {
 .more fieldset:last-child { margin-bottom: 0.75rem; }
 .sheet .setup-foot { margin-top: 0; align-items: center; }
 .setup-foot .btn.primary { padding: 0.7rem 1.6rem; font-weight: 600; }
+.setup-foot .btn.primary:disabled { background: var(--bg-elev); border-color: var(--rule); color: var(--muted); cursor: not-allowed; }
 select {
   padding: 0.35rem 0.5rem;
   background: var(--bg);
