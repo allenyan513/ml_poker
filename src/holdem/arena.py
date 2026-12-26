@@ -20,6 +20,7 @@ import random
 from .agent import BlueprintBot, blueprint_path
 from .blueprint import load_strategy
 from .bots import STYLES, Bot, RandomBot
+from .clone import PERSONAS
 from .game import Game
 
 STACK, SB, BB = 200, 1, 2
@@ -33,6 +34,8 @@ def label(spec: str) -> str:
         return "Random"
     if spec == "net" or spec.startswith("net:"):
         return "Network" + (f" ({spec[4:]})" if spec[4:] else "")
+    if spec.startswith("clone:") and spec[6:] in PERSONAS:
+        return PERSONAS[spec[6:]].name
     if spec == "clone" or spec.startswith("clone:"):
         return "Pro clone" if spec == "clone" else f"Clone ({spec[6:]})"
     return "Blueprint" + (f" ({spec[3:]})" if spec.startswith("bp:") else "")
@@ -60,6 +63,9 @@ def make_bot(spec: str, seed: int):
     if spec == "clone":
         from .clone import CloneBot                  # Phase 5: the shipped pro clone, plain Python
         return CloneBot.load(seed)
+    if spec.startswith("clone:") and spec[6:] in PERSONAS:
+        from .clone import CloneBot                  # the shipped clone leaning toward one character (clone.PERSONAS)
+        return CloneBot.load(seed, persona=spec[6:])
     if spec.startswith("clone:"):
         from .deep.clone import CloneBot             # one you trained yourself (data/models/clone-<WHO>.pt), needs PyTorch
         return CloneBot.load(spec[6:], seed)

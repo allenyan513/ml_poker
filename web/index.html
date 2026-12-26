@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Texas Hold'em · No-Limit</title>
-<meta name="description" content="Play no-limit Texas hold'em against bots in your browser: tables of 2 to 6, two levels: opponents that learned the game (clones of professional players, a home-trained CFR AI) or simpler rule-based ones, with pot odds, equity and advice on your turn.">
+<meta name="description" content="Play no-limit Texas hold'em against bots in your browser: tables of 2 to 6, you pick each opponent (a home-trained CFR AI, clones of professional players with different characters, simple rule bots), with pot odds, equity and advice on your turn.">
 <link rel="canonical" href="https://poker.ligangyan.com/">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Texas Hold'em · No-Limit">
@@ -90,38 +90,35 @@
 
 <div class="overlay" id="setup" hidden>
   <form class="sheet" id="setup-form">
-    <h2>New game</h2>
-    <fieldset>
-      <legend>Level</legend>
-      <div class="choices" id="level-choices"></div>
-      <p class="muted" id="level-about"></p>
-    </fieldset>
-    <fieldset>
-      <legend>Opponents</legend>
-      <div class="count">
-        <button type="button" class="btn small" id="bots-less" aria-label="One opponent fewer">−</button>
-        <output id="bots-count">1</output>
-        <button type="button" class="btn small" id="bots-more" aria-label="One opponent more">+</button>
-        <span class="muted" id="bots-note"></span>
-      </div>
-    </fieldset>
-    <fieldset>
-      <legend>Starting stack</legend>
-      <div class="choices" id="stack-choices"></div>
-    </fieldset>
-    <fieldset>
-      <legend>Blinds</legend>
-      <div class="choices" id="blind-choices"></div>
-    </fieldset>
-    <fieldset>
-      <legend>Rules</legend>
-      <label class="check"><input type="checkbox" id="rebuy"><span>Rebuy when out of chips
-        <small>Applies to you and the bots; buy-ins count in the results. If unticked, the game ends when you run out of chips or win everyone else's.</small></span></label>
-    </fieldset>
+    <header class="setup-head">
+      <h2>New game</h2>
+      <p id="setup-sub"></p>
+    </header>
+    <section class="setup-part" aria-labelledby="levels-title">
+      <h3 id="levels-title">Opponents</h3>
+      <div class="levels" id="levels"></div>
+      <p class="setup-note">Each opponent's character is drawn at random and revealed when the game ends.</p>
+    </section>
+    <details class="more" id="more">
+      <summary>Options <small id="more-now"></small></summary>
+      <fieldset>
+        <legend>Starting stack</legend>
+        <div class="choices" id="stack-choices"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Blinds</legend>
+        <div class="choices" id="blind-choices"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Rules</legend>
+        <label class="check"><input type="checkbox" id="rebuy"><span>Rebuy when out of chips
+          <small>Applies to you and the bots; buy-ins count in the results. If unticked, the game ends when you run out of chips or win everyone else's.</small></span></label>
+      </fieldset>
+    </details>
     <p class="status error" id="setup-error"></p>
-    <div class="row">
+    <div class="row setup-foot">
       <button type="button" class="btn" id="setup-cancel">Cancel</button>
-      <button type="submit" class="btn primary">Start</button>
+      <button type="submit" class="btn primary" id="setup-start">Start</button>
     </div>
   </form>
 </div>

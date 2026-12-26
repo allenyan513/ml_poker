@@ -42,7 +42,7 @@ function call(method, ...args) {
 const DELAY = { think: 700, rebuy: 450, blind: 250, street: 650, refund: 450, showdown: 700, win: 650 }; // milliseconds
 const NEXT_DELAY = { fold: 2400, showdown: 4200 }; // from the end of a hand to the automatic next deal: a showdown gets more time to read the cards
 let speed = Number(localStorage.getItem('poker.speed')) || 1; // multiplier for the pauses; smaller is faster
-let config = null;     // this game's settings: {level, opponents, stack, sb, bb, rebuy}
+let config = null;     // this game's settings: {bots, stack, sb, bb, rebuy}
 let ended = false;     // "End" was clicked: the table stays on screen, but no more actions
 let S = null;          // the latest reply: seats, your hole cards, legal actions, result…
 let T = null;          // the table as drawn right now (stacks, bets this round, pot, board)
@@ -292,7 +292,7 @@ function renderSeats() {
       if (i === S.bb_seat) tags.push('<span class="tag">BB</span>');
     }
     put(el.tags, tags.join(''));
-    put(el.name, seat.name + (seat.style ? `<span>${seat.style}</span>` : ''));
+    put(el.name, seat.name + (seat.level ? `<span>${seat.style || seat.level}</span>` : '')); // the level while playing, the character once the game is over
     let said = view.said[i] || '';
     if (seat.out) said = 'Out';
     else if (view.shown[i]) said = view.shown[i].made;
@@ -360,7 +360,7 @@ function sweep(e) {
 function render() {
   if (!S) return;
   const n = S.seats.length - 1;
-  $('meta').textContent = `Hand ${S.hand_no} · Blinds ${S.sb}/${S.bb} · ${S.level.name} · ${n === 1 ? 'heads-up' : `${n + 1} players`}`;
+  $('meta').textContent = `Hand ${S.hand_no} · Blinds ${S.sb}/${S.bb} · ${n === 1 ? `heads-up · ${S.seats[1].level}` : `${n + 1} players`}`;
   renderBoard(); // draw the middle first: the dealing and chip-sweeping animations need to measure where the pot is
   renderSeats();
   view.fresh = [];
@@ -823,12 +823,10 @@ function openSummary(title, st) {
     ['Chips', `${st.buyins > 1 ? `${st.buyins} buy-ins, ${st.paid} in total` : st.start} → ${st.now} <span class="${cls}">${signed(st.net)}</span>`],
     ['In big blinds', `${signed(st.net_bb, 1)} bb`],
   ];
-  // The game is over, so only now do we learn which style or character sat where
+  // Who sat where: the characters are only told now
   const rivals = S.seats.slice(1);
   if (rivals.every((seat) => seat.style)) {
-    const same = rivals.every((seat) => seat.style === rivals[0].style);
-    rows.unshift(['Opponents', same ? `${rivals.length > 1 ? `${rivals.length} × ` : ''}${rivals[0].style}`
-      : rivals.map((seat) => `${seat.name}: ${seat.style}`).join(', ')]);
+    rows.unshift(['Opponents', rivals.map((seat) => `${rivals.length > 1 ? `${seat.name}: ` : ''}${seat.style} <small>(${seat.level})</small>`).join('<br>')]);
   }
   // With too few hands "per 100 hands" means nothing; the Python side only gives this number after 20 hands
   if (st.bb100 !== null) rows.push(['Per 100 hands', `${signed(st.bb100)} bb`]);
@@ -939,13 +937,16 @@ document.addEventListener('keydown', (e) => {
 const OPTIONS = call('options'); // which opponents can be picked and what the defaults are is up to the Python side
 const STACKS = [50, 100, 200];   // starting stack, in big blinds
 const BLINDS = [[1, 2], [5, 10], [25, 50]];
-const SAVED = 'poker.config.v4'; // v4: a level (Pro / Casual) and a number of opponents replaced the per-seat choice, so older saved settings are not reused
-let draft = null;                // the settings being edited in the form: {level, opponents, stackBB, blind, rebuy}
+const SAVED = 'poker.config.v6'; // v6: a level per opponent replaced picking each opponent by name, so older saved settings are not reused
+const LEVELS = OPTIONS.levels;   // the menu: {key, name, about}, easiest first
+let draft = null;                // the settings being edited in the form: {counts: {level: how many}, stackBB, blind, rebuy}
 
 function loadConfig() {
   try {
     const saved = JSON.parse(localStorage.getItem(SAVED));
-    if (saved && OPTIONS.levels.some((lv) => lv.key === saved.level) && Number.isInteger(saved.opponents)) return saved;
+    const ok = saved && Array.isArray(saved.bots) && saved.bots.length >= 1 && saved.bots.length <= OPTIONS.max_bots
+      && saved.bots.every((key) => LEVELS.some((lv) => lv.key === key));
+    if (ok) return saved;
   } catch { /* if the saved value is broken, use the defaults */ }
   return { ...OPTIONS.defaults };
 }
@@ -954,7 +955,8 @@ function openSetup() {
   const from = config || loadConfig();
   const blind = BLINDS.findIndex(([sb, bb]) => sb === from.sb && bb === from.bb);
   const stackBB = from.stack / from.bb;
-  draft = { level: from.level, opponents: from.opponents, stackBB: STACKS.includes(stackBB) ? stackBB : 100, blind: Math.max(blind, 0),
+  const counts = Object.fromEntries(LEVELS.map((lv) => [lv.key, from.bots.filter((key) => key === lv.key).length]));
+  draft = { counts, stackBB: STACKS.includes(stackBB) ? stackBB : 100, blind: Math.max(blind, 0),
     rebuy: from.rebuy ?? OPTIONS.defaults.rebuy };
   $('setup-error').textContent = '';
   $('setup-cancel').hidden = !S; // no game yet: you can only start, there is no "Cancel"
@@ -963,27 +965,48 @@ function openSetup() {
   $('setup').hidden = false;
 }
 
+// Opponents are picked by level only: one row per level with a counter, hardest first. Who they are is drawn by the
+// Python side when the game starts.
+const total = () => LEVELS.reduce((sum, lv) => sum + draft.counts[lv.key], 0);
 function renderSetup() {
-  const n = draft.opponents;
-  $('bots-count').textContent = n;
-  $('bots-less').disabled = n <= 1;
-  $('bots-more').disabled = n >= OPTIONS.max_bots;
-  $('bots-note').textContent = n === 1 ? 'Heads-up' : `${n + 1}-player table`;
+  const n = total();
+  $('levels').innerHTML = [...LEVELS].reverse().map((lv) => {
+    const k = draft.counts[lv.key];
+    return `<div class="level${k ? ' on' : ''}">
+        <div class="level-text"><b>${lv.name}</b><small>${lv.about}</small></div>
+        <div class="stepper">
+          <button type="button" data-level="${lv.key}" data-by="-1" aria-label="One ${lv.name} opponent fewer" ${k === 0 ? 'disabled' : ''}>−</button>
+          <output aria-label="${lv.name} opponents">${k}</output>
+          <button type="button" data-level="${lv.key}" data-by="1" aria-label="One more ${lv.name} opponent" ${n >= OPTIONS.max_bots ? 'disabled' : ''}>+</button>
+        </div>
+      </div>`;
+  }).join('');
+  // Every row can go down to zero, so you can move from one level to another in any order; with nobody picked the
+  // game just cannot start
+  $('setup-sub').textContent = n === 0 ? 'No opponents' : n === 1 ? 'Heads-up' : `${n + 1} players`;
+  $('setup-start').textContent = n === 0 ? 'Pick an opponent' : n === 1 ? 'Start heads-up' : `Start with ${n + 1} players`;
+  $('setup-start').disabled = n === 0;
   $('rebuy').checked = draft.rebuy;
-  $('level-choices').innerHTML = OPTIONS.levels.map((lv) => `<label><input type="radio" name="level" value="${lv.key}"
-    ${lv.key === draft.level ? 'checked' : ''}>${lv.name}</label>`).join('');
-  $('level-about').textContent = OPTIONS.levels.find((lv) => lv.key === draft.level).about;
-  const [, bb] = BLINDS[draft.blind];
+  const [sb, bb] = BLINDS[draft.blind];
+  $('more-now').textContent = `Stack ${draft.stackBB * bb} · Blinds ${sb}/${bb} · Rebuy ${draft.rebuy ? 'on' : 'off'}`;
   $('stack-choices').innerHTML = STACKS.map((x) => `<label><input type="radio" name="stack" value="${x}"
     ${x === draft.stackBB ? 'checked' : ''}>${x * bb} (${x} bb)</label>`).join('');
   $('blind-choices').innerHTML = BLINDS.map(([s, b], i) => `<label><input type="radio" name="blind" value="${i}"
     ${i === draft.blind ? 'checked' : ''}>${s} / ${b}</label>`).join('');
 }
 
-$('bots-less').addEventListener('click', () => { draft.opponents -= 1; renderSetup(); });
-$('bots-more').addEventListener('click', () => { draft.opponents += 1; renderSetup(); });
+$('levels').addEventListener('click', (e) => {
+  const button = e.target.closest('button[data-level]');
+  if (!button || button.disabled) return;
+  const { level, by } = button.dataset;
+  const next = draft.counts[level] + Number(by);
+  const all = total() + Number(by);
+  if (next < 0 || all > OPTIONS.max_bots) return;
+  draft.counts[level] = next;
+  renderSetup();
+  $('levels').querySelector(`button[data-level="${level}"][data-by="${by}"]:not(:disabled)`)?.focus(); // the row was redrawn: keep the keyboard on the same button
+});
 $('setup-form').addEventListener('change', (e) => {
-  if (e.target.name === 'level') draft.level = e.target.value;
   if (e.target.name === 'stack') draft.stackBB = Number(e.target.value);
   if (e.target.name === 'blind') draft.blind = Number(e.target.value);
   if (e.target.id === 'rebuy') draft.rebuy = e.target.checked;
@@ -992,9 +1015,12 @@ $('setup-form').addEventListener('change', (e) => {
 $('setup-cancel').addEventListener('click', () => { $('setup').hidden = true; });
 $('setup-form').addEventListener('submit', (e) => {
   e.preventDefault();
+  if (total() === 0) return;
   const [sb, bb] = BLINDS[draft.blind];
   const before = config;
-  config = { level: draft.level, opponents: draft.opponents, stack: draft.stackBB * bb, sb, bb, rebuy: draft.rebuy };
+  // hardest first, so the seats next to you get the hardest opponents; who they are is still drawn by Python
+  const bots = [...LEVELS].reverse().flatMap((lv) => Array(draft.counts[lv.key]).fill(lv.key));
+  config = { bots, stack: draft.stackBB * bb, sb, bb, rebuy: draft.rebuy };
   const error = newGame(); // Python checks whether the settings are valid; if not, the reason is written into the form
   if (error) {
     config = before;
