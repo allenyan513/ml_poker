@@ -12,7 +12,8 @@ from holdem.cards import code, pretty
 from holdem.game import View
 from holdem.webapi import Session
 
-SETUPS = [("pro", 1), ("pro", 2), ("pro", 5), ("casual", 1), ("casual", 3), ("casual", 5)]
+SETUPS = [["hard"], ["medium"], ["hard", "medium"], ["hard", "hard", "medium", "easy", "easy"], ["easy"], ["easy", "easy", "easy"]]
+TWO = ["hard", "hard"]
 
 
 def pick(legal, rng):
@@ -48,15 +49,15 @@ def replies(session, config, rng, hands=30):
     raise AssertionError("the game did not end")
 
 
-@pytest.mark.parametrize("level, n", SETUPS)
-def test_chips_are_conserved_and_tables_match_the_engine(level, n):
+@pytest.mark.parametrize("bots", SETUPS)
+def test_chips_are_conserved_and_tables_match_the_engine(bots):
     for seed in range(4):
         s = Session(seed=seed)
         # Small stacks, and odd seeds allow rebuy: chips must be conserved under both rules, and someone really goes broke under both
-        config = {"level": level, "opponents": n, "stack": 60, "rebuy": seed % 2 == 1}
+        config = {"bots": bots, "stack": 60, "rebuy": seed % 2 == 1}
         for r in replies(s, config, random.Random(seed)):
             # The table on every event must conserve chips: they only move between stacks and the pot; each rebuy adds one starting stack
-            total = 60 * (n + 1 + sum(r["buyins"]))
+            total = 60 * (len(bots) + 1 + sum(r["buyins"]))
             assert config["rebuy"] or not any(r["buyins"])
             for e in r["events"]:
                 t = e["table"]
@@ -98,12 +99,12 @@ def assert_hidden(node, hidden):
         assert not any(sym in text for sym in symbols), f"a card that should not appear shows up in the text: {text}"
 
 
-@pytest.mark.parametrize("level, n", SETUPS)
-def test_json_never_shows_cards_the_human_cannot_see(level, n):
+@pytest.mark.parametrize("bots", SETUPS)
+def test_json_never_shows_cards_the_human_cannot_see(bots):
     """Other players' hole cards appear only after showdown (folded ones never do); undealt board cards never appear."""
     for seed in range(4):
         s = Session(seed=seed)
-        for r in replies(s, {"level": level, "opponents": n}, random.Random(seed)):
+        for r in replies(s, {"bots": bots}, random.Random(seed)):
             game = s.game
             undealt = set(game._runout[len(game.board):])
             others = {c for seat in range(1, game.n) for c in (game.holes[seat] or ())}
@@ -139,7 +140,7 @@ def test_hint_is_computed_from_the_humans_view_only(monkeypatch):
     s = Session(seed=3)
     rng = random.Random(3)
     asked = 0
-    for r in replies(s, {"opponents": 2}, rng, hands=6):
+    for r in replies(s, {"bots": TWO}, rng, hands=6):
         if r["waiting"] != "you":
             assert not json.loads(s.hint())["ok"]  # no hint when it is not your turn
             continue
@@ -169,12 +170,12 @@ def test_heads_up_hint_carries_the_blueprints_mix_from_the_humans_view(monkeypat
     monkeypatch.setattr(webapi, "make_hint", lambda view, rng, iters, real=webapi.make_hint: real(view, rng, 100))
     s = Session(seed=11)
     mixes = whys = 0
-    for r in replies(s, {"level": "casual", "opponents": 1, "stack": 200}, random.Random(11), hands=25):
+    for r in replies(s, {"bots": ["easy"], "stack": 200}, random.Random(11), hands=25):
         if r["waiting"] != "you":
             continue
         before = len(seen)
         text = s.hint()
-        assert not any(name in text for name in webapi.NAMES.values() if name != "Blueprint AI")   # the opponent's style is still secret
+        assert not any(name in text for name in webapi.CAST.values() if name != "Blueprint AI")   # the opponent's style is still secret
         bp = json.loads(text)["hint"]["blueprint"]
         if s.bots[1].__class__ is not BlueprintBot:       # when the opponent is the blueprint itself, its own moves call locate too
             assert len(seen) == before + 1
@@ -200,7 +201,7 @@ def test_multiway_hint_has_no_blueprint_and_does_not_load_it(monkeypatch):
     monkeypatch.setattr(webapi, "make_hint", lambda view, rng, iters, real=webapi.make_hint: real(view, rng, 100))
     s = Session(seed=2)
     asked = 0
-    for r in replies(s, {"opponents": 2}, random.Random(2), hands=4):
+    for r in replies(s, {"bots": TWO}, random.Random(2), hands=4):
         if r["waiting"] == "you":
             assert json.loads(s.hint())["hint"]["blueprint"] == {"mix": None, "why": "table"}
             asked += 1
@@ -210,13 +211,14 @@ def test_multiway_hint_has_no_blueprint_and_does_not_load_it(monkeypatch):
 def test_bad_requests_are_refused_and_change_nothing():
     s = Session(seed=1)
     assert json.loads(s.step()) == {"ok": False, "error": "No game has been started yet"}
-    for bad in ['{"level": "expert"}', '{"opponents": 0}', '{"opponents": 6}', '{"opponents": "5"}', '{"opponents": 2.5}', '{"rebuy": 1}',
+    for bad in ['{"bots": ["expert"]}', '{"bots": []}', '{"bots": ["easy", "easy", "easy", "easy", "easy", "easy"]}', '{"bots": "easy"}',
+                '{"bots": [1]}', '{"bots": ["a"]}', '{"bots": ["p:pro"]}', '{"rebuy": 1}',
                 '{"sb": 5, "bb": 2}', '{"stack": 1}', '{"stack": "200"}', "not json", "[1]"]:
         r = json.loads(s.new_game(bad))
         assert not r["ok"] and r["error"], bad
     assert s.game is None
 
-    r = json.loads(s.new_game('{"opponents": 1, "seed": 5}'))
+    r = json.loads(s.new_game('{"bots": ["hard"], "seed": 5}'))
     while r["waiting"] == "bot":
         r = json.loads(s.step())
     assert r["waiting"] == "you"
@@ -241,7 +243,7 @@ def test_bad_requests_are_refused_and_change_nothing():
 def test_game_ends_when_someone_is_out_of_chips():
     s = Session(seed=2)
     last = None
-    r = json.loads(s.new_game('{"opponents": 2, "stack": 20, "rebuy": false}'))
+    r = json.loads(s.new_game('{"bots": ["hard", "hard"], "stack": 20, "rebuy": false}'))
     for _ in range(5000):
         if r["waiting"] == "bot":
             r = json.loads(s.step())
@@ -265,7 +267,7 @@ def test_game_ends_when_someone_is_out_of_chips():
     assert r["stats"]["hands"] == r["hand_no"] and r["stats"]["net"] == r["table"]["stacks"][0] - 20
     assert not r["busted"] and r["buyins"] == [0, 0, 0] and r["stats"]["buyins"] == 1
     assert not json.loads(s.next_hand())["ok"]
-    again = json.loads(s.new_game('{"opponents": 2, "stack": 20, "rebuy": false}'))  # restart: stacks reset
+    again = json.loads(s.new_game('{"bots": ["hard", "hard"], "stack": 20, "rebuy": false}'))  # restart: stacks reset
     assert again["ok"] and again["game_no"] == 2 and again["hand_no"] == 1
     assert sum(again["table"]["stacks"]) + again["table"]["pot"] == 60
 
@@ -273,46 +275,57 @@ def test_game_ends_when_someone_is_out_of_chips():
 def test_same_seed_plays_the_same_game():
     def run():
         return [json.dumps(r, sort_keys=True, ensure_ascii=False)
-                for r in replies(Session(seed=9), {"opponents": 2}, random.Random(9), hands=8)]
+                for r in replies(Session(seed=9), {"bots": TWO}, random.Random(9), hands=8)]
     assert run() == run()
 
 
 def test_options_list_matches_what_new_game_accepts():
     opts = json.loads(Session().options())
-    assert [lv["key"] for lv in opts["levels"]] == ["pro", "casual"] and all(lv["name"] and lv["about"] for lv in opts["levels"])
-    assert opts["defaults"]["level"] == "pro" and opts["defaults"]["opponents"] == 5 and opts["defaults"]["rebuy"] is True
-    first = json.loads(Session(seed=1).new_game("{}"))           # nothing filled in: a six-player table, Pro level
-    assert first["ok"] and first["level"] == {"key": "pro", "name": "Pro"}
-    assert [(seat["key"], seat["style"]) for seat in first["seats"][1:]] == [("?", None)] * 5   # characters are drawn, not announced
-    for lv in opts["levels"]:
+    menu = opts["levels"]
+    assert [lv["key"] for lv in menu] == ["easy", "medium", "hard"]
+    assert all(set(lv) == {"key", "name", "about"} and lv["name"] and lv["about"] for lv in menu)   # the pools stay on the Python side
+    assert opts["defaults"]["bots"] == ["medium"] and opts["defaults"]["rebuy"] is True
+    first = json.loads(Session(seed=1).new_game("{}"))
+    assert first["ok"] and first["config"]["bots"] == ["medium"]
+    assert [(seat["key"], seat["level"], seat["style"]) for seat in first["seats"]] == [("human", None, None), ("medium", "Medium", None)]
+    for lv in menu:
         for n in range(1, opts["max_bots"] + 1):
-            assert json.loads(Session(seed=1).new_game(json.dumps({"level": lv["key"], "opponents": n})))["ok"]
+            assert json.loads(Session(seed=1).new_game(json.dumps({"bots": [lv["key"]] * n})))["ok"], (lv["key"], n)
 
 
-def test_levels_decide_who_sits_down():
-    """Pro: clones of professionals, heads-up the Blueprint AI. Casual: the three rule-based styles, drawn per seat."""
+def test_levels_cover_the_whole_cast_and_the_blueprint_only_sits_heads_up():
+    pooled = [key for lv in webapi.LEVELS for key in lv["pool"] + lv["solo"]]
+    assert sorted(pooled) == sorted(webapi.CAST) and len(set(webapi.CAST.values())) == len(webapi.CAST)
+    assert [lv["solo"] for lv in webapi.LEVELS] == [(), (), ("a",)]
+    seen = {1: set(), 3: set()}
+    for seed in range(200):
+        for n in seen:
+            levels = ["hard"] * n
+            keys = webapi.cast(levels, random.Random(seed))
+            assert len(keys) == n and all(k in webapi.POOLS["hard"]["pool"] + webapi.POOLS["hard"]["solo"] for k in keys)
+            seen[n].update(keys)
+    assert seen[1] == {"a", "p:pro", "p:rock", "p:gambler"}      # heads-up, the blueprint is one of the hard opponents
+    assert seen[3] == {"p:pro", "p:rock", "p:gambler"}           # it never sits at a table with more players
+
+
+def test_each_seat_gets_a_character_of_its_level_and_keeps_it_secret_until_the_end():
     from holdem.agent import BlueprintBot
     from holdem.bots import Bot
     from holdem.clone import CloneBot
-    assert webapi.seat_keys("pro", 1, random.Random(1)) == ["a"] and True
-    drawn, characters = set(), set()
-    for seed in range(40):
-        keys = webapi.seat_keys("pro", 5, random.Random(seed))
-        assert len(keys) == 5 and set(keys) <= set(webapi.PRO_POOL)
-        characters |= set(keys)
-    assert characters == {"p:pro", "p:maniac", "p:station", "p:rock", "p:gambler"}
-    for seed in range(20):
-        keys = webapi.seat_keys("casual", 5, random.Random(seed))
-        assert len(keys) == 5 and set(keys) <= {"c", "t", "l"}
-        drawn |= set(keys)
-    assert drawn == {"c", "t", "l"}
-    s = Session(seed=4)
-    s.new_game('{"level": "pro", "opponents": 1}')
-    assert isinstance(s.bots[1], BlueprintBot)
-    s.new_game('{"level": "pro", "opponents": 3}')
-    assert all(isinstance(bot, CloneBot) and "p:" + bot.persona.key == key for bot, key in zip(s.bots[1:], s.keys[1:]))
-    s.new_game('{"level": "casual", "opponents": 5}')
-    assert all(isinstance(bot, Bot) for bot in s.bots[1:])
+    levels = ["hard", "medium", "easy", "easy"]
+    for seed in range(12):
+        s = Session(seed=seed)
+        r = json.loads(s.new_game(json.dumps({"bots": levels})))
+        for bot, key, level in zip(s.bots[1:], s.keys[1:], levels):
+            assert key in webapi.POOLS[level]["pool"]
+            if key.startswith("p:"):
+                assert isinstance(bot, CloneBot) and bot.persona.key == key[2:]
+            else:
+                assert isinstance(bot, Bot) and not isinstance(bot, BlueprintBot) and bot.style.key == key
+        assert [(seat["key"], seat["level"], seat["style"]) for seat in r["seats"][1:]] == [
+            (lv, webapi.POOLS[lv]["name"], None) for lv in levels]
+        told = json.loads(s.end())
+        assert [seat["style"] for seat in told["seats"][1:]] == [webapi.CAST[k] for k in s.keys[1:]]
 
 
 def shove(r):
@@ -326,7 +339,7 @@ def shove(r):
 def test_rebuy_gives_a_fresh_stack_between_hands():
     """With rebuy allowed nobody goes out: a player out of chips gets a fresh stack before the next hand, and the number of rebuys is recorded."""
     s = Session(seed=2)
-    r = json.loads(s.new_game('{"opponents": 2, "stack": 20, "rebuy": true}'))
+    r = json.loads(s.new_game('{"bots": ["hard", "hard"], "stack": 20, "rebuy": true}'))
     seen = [0, 0, 0]
     human_waited = False
     for _ in range(5000):
@@ -358,47 +371,27 @@ def test_rebuy_gives_a_fresh_stack_between_hands():
     assert sum(r["table"]["stacks"]) == 20 * (3 + sum(seen))
 
 
-def test_drawn_styles_stay_secret_until_the_game_is_over():
-    """Whatever was drawn (a rule-based style, a clone's character) is nowhere in the replies while playing; it is
-    revealed only after the game ends. Only the heads-up Blueprint AI, which is not drawn, is named from the start."""
-    from holdem.clone import PERSONAS
-    secret = {webapi.NAMES[k] for k in webapi.CASUAL_POOL} | {p.name for p in PERSONAS.values()}
-    for seed in range(6):
-        for level, n in SETUPS:
+def test_ending_a_game_stops_play_and_keeps_the_results():
+    for seed in range(3):
+        for bots in SETUPS:
             s = Session(seed=seed)
-            for r in replies(s, {"level": level, "opponents": n, "rebuy": True}, random.Random(seed), hands=4):
-                assert r["level"]["key"] == level and len(r["seats"]) == n + 1
-                if (level, n) != ("pro", 1):
-                    assert all((seat["key"], seat["style"]) == ("?", None) for seat in r["seats"][1:])
-                    assert not any(name in text for text in strings(r) for name in secret), r
-                else:
-                    assert [(seat["key"], seat["style"]) for seat in r["seats"][1:]] == [(k, webapi.NAMES[k]) for k in s.keys[1:]]
+            for r in replies(s, {"bots": bots, "rebuy": True}, random.Random(seed), hands=4):
+                assert [(seat["key"], seat["style"]) for seat in r["seats"][1:]] == [(k, None) for k in bots]
+                assert not any(name in json.dumps(r) for name in webapi.CAST.values())      # nothing tells who sits there
             done = json.loads(s.end())
             assert done["ok"] and done["waiting"] == "game_over" and done["game_over"]["reason"] == "ended"
-            assert [(seat["key"], seat["style"]) for seat in done["seats"][1:]] == [(k, webapi.NAMES[k]) for k in s.keys[1:]]
             # After the end nothing more can be done, but the results can still be read
             for refused in (s.step(), s.act('{"kind": "fold"}'), s.next_hand(), s.hint()):
                 assert not json.loads(refused)["ok"]
             assert json.loads(s.state())["stats"] == done["stats"]
 
 
-def test_game_over_without_rebuy_reveals_casual_styles():
-    s = Session(seed=6)
-    r = json.loads(s.new_game('{"level": "casual", "opponents": 1, "stack": 20, "rebuy": false}'))
-    for _ in range(5000):
-        if r["waiting"] == "game_over":
-            break
-        assert r["seats"][1]["style"] is None
-        r = json.loads(s.step() if r["waiting"] == "bot" else
-                       s.act(json.dumps(shove(r))) if r["waiting"] == "you" else s.next_hand())
-    assert r["game_over"]["reason"] in ("busted", "won") and r["seats"][1]["style"] == webapi.NAMES[s.keys[1]]
-
-
 def test_the_web_table_never_loads_torch():
     """The pro clone is computed in plain Python (holdem/clone.py): the browser has no PyTorch."""
     import subprocess
     import sys
-    code = ("import sys, json; from holdem.webapi import Session; s = Session(seed=1); r = json.loads(s.new_game('{}'))\n"
+    code = ("import sys, json; from holdem.webapi import Session; s = Session(seed=1)\n"
+            "r = json.loads(s.new_game(json.dumps({'bots': ['hard', 'medium', 'easy']})))\n"
             "while r['waiting'] == 'bot': r = json.loads(s.step())\n"
             "assert r['ok'] and not {'torch', 'numpy'} & set(sys.modules)")
     subprocess.run([sys.executable, "-c", code], check=True)
@@ -411,7 +404,7 @@ def test_heads_up_preflop_hint_carries_the_blueprints_whole_range(monkeypatch):
     monkeypatch.setattr(webapi, "make_hint", lambda view, rng, iters, real=webapi.make_hint: real(view, rng, 100))
     s = Session(seed=11)
     charts = later = 0
-    for r in replies(s, {"level": "casual", "opponents": 1, "stack": 200}, random.Random(11), hands=25):
+    for r in replies(s, {"bots": ["easy"], "stack": 200}, random.Random(11), hands=25):
         if r["waiting"] != "you":
             continue
         view = s.game.view(0)

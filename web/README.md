@@ -30,14 +30,21 @@ that every local file the page refers to is in `dist/`).
 
 ## How to play
 
-- **Starting a game**: pick a level and 1 to 5 opponents (default: Pro, 5 opponents, a six-player table).
-  **Pro**: opponents that learned the game. With two or more opponents they are Pro clones (a network that copies professional
-  players, computed in plain Python by `holdem/clone.py`), each with a character drawn at random (Solid pro / Maniac /
-  Calling station / Rock / Gambler) and kept from you until the game is over; heads-up it is the Blueprint AI, which is stronger one-on-one.
-  **Casual**: the three rule-based styles (Calling station / Tight-aggressive / Loose-aggressive), drawn at random for each seat
-  and kept from you until the game is over (or you click "End").
+- **Starting a game**: you pick how good each opponent is, not who it is. The form has one row per level (Hard, Medium,
+  Easy) with a minus / count / plus stepper, one to five opponents in all; it opens heads-up against one Medium
+  opponent. Who actually sits in each seat is drawn at random from that level's pool when the game starts. The table
+  shows only the level under each bot's name; the characters are revealed in the results when the game ends.
+  - **Hard**: Solid pro, Rock, Gambler (pro clones), and heads-up also the Blueprint AI, which only knows heads-up play.
+  - **Medium**: Maniac (pro clone), Tight bot (rule bot).
+  - **Easy**: Calling station (pro clone), Loose bot, Passive bot (rule bots).
+
+  The levels are measured, not guessed: how many big blinds per 100 hands the Blueprint AI wins from each character
+  heads-up over 20,000 duplicate-deal hands (Hard up to 25, Medium up to 60, Easy more). Heads-up only: how they rank
+  at a six-player table has not been measured.
+  Stack, blinds and the rebuy rule are folded under "Options"; its header shows what is set.
   Starting stack 50 / 100 / 200 bb (default 100), blinds 1/2, 5/10, 25/50 (default 1/2). The settings are saved in
   the browser and are still there next time.
+
 - **Rebuy** (a rule chosen when the game starts, allowed by default): a player who is out of chips gets a fresh starting
   stack before the next hand. It applies to you and the bots, nobody goes out, and play goes on until you click "End";
   when you run out, the game stops and waits for you to click "Rebuy". The number of buy-ins goes into the results, and
