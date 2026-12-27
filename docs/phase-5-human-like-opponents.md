@@ -140,7 +140,124 @@ On the web, each Pro seat draws a character (the solid pro is twice as likely as
 it is revealed only when the game ends.
 
 Honest limits: the characters are caricatures drawn with five numbers, the same lean on every street and in every spot; a real
-loose player is not loose in the same way everywhere. How strong each one is was not measured (the Maniac and the Calling station surely lose chips). They differ only by the dice, not by character.
+loose player is not loose in the same way everywhere. How strong each one is was not measured at the time (step 4 did it). They differ only by the dice, not by character.
+
+## Step 4: a yardstick for full tables (`ring.py`)
+
+Everything measured so far was heads-up. The goal is six players, and nothing said who is strong there. `ring.py` is the
+arena for that: several bots share one table on the real engine, and card luck is pushed down with duplicate deals as
+before. The cards of a deal stay with the seats; the deal is played once per seat with the players moving one seat
+round each time, so every player holds every hand of the deal, in that position, exactly once. All stacks start again
+at 100 bb every hand.
+
+```
+pnpm poker:ring                                   # random tables: each deal seats six different players of the eight web characters
+pnpm poker:ring --table clone:maniac,clone:pro*5  # one fixed table: a maniac among five solid pros
+pnpm poker:ring --pool t,l,c,clone:pro --seats 3 --deals 2000
+```
+
+The Blueprint AI and the Phase 4 network are refused: they were trained for two players.
+
+**Result 1, a mixed table** (20,000 duplicate deals, 120,000 hands, 4 minutes on 10 cores). Each deal seats six of the
+eight characters at random, which is what the web table does. bb/100:
+
+| Player | bb/100 | Web level today |
+| --- | --- | --- |
+| Tight bot | +82.9 ±6.4 | Medium |
+| Loose bot | +79.5 ±9.6 | Easy |
+| Solid pro | +37.9 ±4.8 | Hard |
+| Rock | +18.0 ±3.5 | Hard |
+| Gambler | +8.3 ±6.6 | Hard |
+| Passive bot | −43.4 ±8.8 | Easy |
+| Calling station | −56.0 ±9.3 | Easy |
+| Maniac | −126.6 ±10.8 | Medium |
+
+**Result 2, a table of solid pros** (4,000 duplicate deals each): one character among five Solid pros, so nobody at the
+table gives chips away. bb/100 of the one character:
+
+| Player | bb/100 |
+| --- | --- |
+| Rock | −6.2 ±3.5 |
+| Gambler | −10.2 ±6.4 |
+| Tight bot | −27.4 ±7.1 |
+| Maniac | −30.0 ±13.4 |
+| Loose bot | −89.4 ±13.6 |
+| Calling station | −97.7 ±10.7 |
+| Passive bot | −118.6 ±10.0 |
+
+What the two tables say together:
+
+- The two aggressive rule bots top the mixed table because three of the eight players there hand out chips (the Maniac
+  and the two callers) and the rule bots collect them best. Among solid pros the same bots lose; the Loose bot loses
+  almost as much as a calling station. They are good at punishing bad players, not good players.
+- The Solid pro is the only character that wins in both settings: nobody beats five of it, and it is third at the mixed table.
+- The web levels were set from heads-up play against the Blueprint AI and do not match six-player play in two places:
+  the Loose bot is listed as Easy and wins at a mixed table, and the Maniac is listed as Medium and is the biggest
+  loser by far. Not changed yet.
+- A number from random tables depends on who is in the pool. It ranks the players among each other; it is not an
+  absolute strength.
+
+**Result 3, every table size** (24,000 hands per cell). The same test as result 2 at tables of 2 to 9: one character
+among Solid pros, bb/100 of that character. Standard errors: Rock about 3, Gambler and Tight bot 6 to 8, Calling station
+and Passive bot about 10, Loose bot and Maniac 9 to 16, so the Maniac's row is only good for its trend.
+
+| Player | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Rock | −15 | −14 | −16 | −10 | −6 | +3 | +2 | −1 |
+| Gambler | −3 | +4 | −5 | −13 | +7 | −8 | −3 | −9 |
+| Maniac | +5 | +20 | +9 | −18 | 0 | −34 | −16 | −58 |
+| Tight bot | −25 | −16 | −26 | −22 | −26 | −20 | −24 | −21 |
+| Loose bot | −35 | −53 | −54 | −67 | −67 | −90 | −91 | −105 |
+| Calling station | −18 | −59 | −70 | −92 | −84 | −95 | −102 | −85 |
+| Passive bot | −39 | −115 | −110 | −110 | −105 | −113 | −91 | −81 |
+
+The three groups hold at every size: Rock and Gambler stay close to the Solid pro, the Tight bot sits near −20, and the
+Loose bot and the two callers are far behind. Two things move with the size: the Rock gets better as the table fills
+(waiting for good hands pays more with more players), and the Maniac goes from slightly ahead at 2 to 4 players to
+clearly behind at 9.
+
+The Solid pro playing copies of itself, to see whether its own style follows the table size (it was trained on
+six-player hands only):
+
+| Players | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| VPIP % | 30 | 39 | 35 | 30 | 26 | 23 | 20 | 18 |
+| PFR % | 27 | 25 | 23 | 20 | 18 | 16 | 14 | 12 |
+
+From 3 to 9 players it tightens as the table fills, which is the right direction. Heads-up is wrong: it should be the
+loosest table of all and is tighter than three-handed.
+
+**A fix without retraining, tried.** `clone.numbers` encodes the seat as the distance from the button, which only means
+the same thing at six players: heads-up the big blind lands in the slot for "small blind", at four or five players the
+seats before the button land in the early-position slots, and at seven to nine players four seats share one slot. Two
+re-mappings were tested by editing the row before the network reads it: A, count the seats so that button, blinds and
+the two seats before the button keep their slot at any size; B, the same plus the "players at the table" number pinned
+to six, the only value seen in training. Measured as one new bot among old ones, bb/100 for the new one:
+
+| Players | 2 | 3 | 4 | 5 | 7 | 8 | 9 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A | +3.0 ±1.3 | −4.7 ±3.8 | −3.5 ±3.7 | −4.2 ±3.8 | −5.9 ±4.1 | −1.3 ±4.1 | −2.8 ±3.8 |
+| B | +2.2 ±1.3 | +1.6 ±3.7 | +1.6 ±3.8 | −4.1 ±3.9 | −2.5 ±4.1 | −5.2 ±3.9 | +2.3 ±3.7 |
+
+So the guess was mostly wrong. Heads-up the fix helps a little (90,000 duplicate deals; VPIP goes from 30% to 38%, still
+far too tight). At every other size neither version is better, and A is if anything slightly worse. Only the heads-up
+part was kept: the player off the button gets the big blind's slot. The Solid pro's heads-up play is limited by what it
+was trained on, not by how the seat is written down; it needs hands from small tables.
+
+**Small tables from the hands we have, tried.** Every training decision made after someone had folded was copied with
+the table rewritten as if only the players still in the hand sat there (the seat slot and the "players at the table"
+number; chips, pot and cards unchanged): 55,138 copies (24,000 as two players, 12,100 as three, 9,800 as four, 9,200
+as five) on top of the 68,468 six-player decisions, same 15 epochs. One new bot among old ones, bb/100 for the new one:
+
+| Players | 2 | 3 | 4 | 5 | 6 | 7 | 9 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| New among old | +1.8 ±1.7 | +9.5 ±3.6 | +0.4 ±3.5 | +8.6 ±3.9 | −0.5 ±2.8 | +2.3 ±4.1 | −1.5 ±3.8 |
+
+Six players is unchanged, as hoped, and the held-out loss on six-player hands goes from 0.569 to 0.584. Three to five
+players may gain a little (+6 ±2 taken together). Heads-up, the thing it was meant to fix, does not move: VPIP 38% to
+41%, and no measurable gain in chips. A six-player hand with two players left is not a heads-up hand; nobody in it
+opens four hands out of five from the button. Not adopted; the shipped clone is the same file as before. Heads-up play
+needs heads-up hands.
 
 **Next**: the large online collection in the same dataset (36 million hands of ordinary players from 2009, including six-player tables), grouped by style
 (loose, tight, passive, wild), one clone per group. Two things have to be checked in the files first: whether a player keeps one id across hands, and how much of the hole cards is visible.

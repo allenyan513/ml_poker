@@ -119,7 +119,9 @@ def numbers(view: View) -> list[float]:
     street = [0.0] * 4
     street[view.street] = 1.0
     seat = [0.0] * 6
-    seat[min((me - view.button) % n, 5)] = 1.0                      # 0 button, 1 small blind, 2 big blind, ...
+    # 0 button, 1 small blind, 2 big blind, ... Heads-up the player off the button is the big blind, so it gets the big
+    # blind's slot (the training hands are all six-player, where one seat past the button is the small blind).
+    seat[2 if n == 2 and me != view.button else min((me - view.button) % n, 5)] = 1.0
     count = [0.0] * 5
     count[min(raises, 4)] = 1.0
     return [*street, *seat, n / 6, (len(others) + 1) / 6, len(can) / 5, behind / 5,

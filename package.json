@@ -10,6 +10,7 @@
     "poker:buckets": "uv run buckets",
     "poker:blueprint": "uv run blueprint",
     "poker:arena": "uv run arena",
+    "poker:ring": "uv run ring",
     "poker:net": "uv run --group ml net",
     "poker:deep": "uv run --group ml deep",
     "poker:clone": "uv run --group ml clone",
