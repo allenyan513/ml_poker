@@ -63,6 +63,7 @@ src/holdem/
   toy/                                            small games (Kuhn, Leduc, push/fold) and CFR, MCCFR, exploitability
   preflop.py  betting.py  hunl.py  abstraction.py the scaled-down heads-up game
   blueprint.py  agent.py  arena.py                training the table, playing it, measuring it
+  ring.py                                         the same yardstick for a full table (six players)
   deep/                                           everything that needs PyTorch (uv run --group ml ...)
   clone.py  phh.py                                the pro clone in plain Python; reader for public hand histories
   webapi.py                                       the adapter the web page talks to
