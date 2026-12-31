@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import random
 
+from .bots import RandomBot
 from .clone import OUTPUTS, CloneBot, allowed, encode, realize
 from .game import Game
 
@@ -64,6 +65,11 @@ class Table:
 def pros(rng: random.Random):
     """The default opponents: the shipped Pro AI in every other seat."""
     return CloneBot.load(rng.random())
+
+
+def randoms(rng: random.Random):
+    """Opponents that pick any legal action: the weakest table there is, and a fast one for tests."""
+    return RandomBot(seed=rng.random())
 
 
 def main() -> None:

@@ -7,6 +7,14 @@ probabilities, and the action is drawn from them.
 Step 3, experience. collect() lets the policy play hands and writes down every decision it made: what it saw, what
 it was allowed to do, what it did, and how the hand ended. That record is all a learning rule gets to look at.
 
+Step 6, speed. Training opponents are the Pro AI computed with PyTorch (fast_pros) instead of plain Python, and
+Collector plays the hands on every core: 165 -> 5,700 hands a second.
+
+Step 5, the critic. A second network that does not play: it looks at a state and guesses how the hand will end
+on average from there ("this spot is worth +3 bb"). The learning rule then asks "did the hand end better than the
+critic expected from this spot" instead of "better than the average hand", so being dealt good or bad cards no longer
+counts for or against the action.
+
 Step 4, the first learning rule: the plain policy gradient (REINFORCE). After a batch of hands, make every action
 that was followed by a better-than-average result a little more likely, and every action followed by a worse one a
 little less likely. One small change to the network per batch, then play again with the changed network.
@@ -15,14 +23,20 @@ little less likely. One small change to the network per batch, then play again w
     uv run --group ml python -m holdem.deep.rl collect      # step 3: what one batch of experience looks like
     uv run --group ml python -m holdem.deep.rl learn fresh  # step 4: a blank network learning against Pro AIs
     uv run --group ml python -m holdem.deep.rl learn pro    # step 4: the same rule starting from the Pro AI
+    uv run --group ml python -m holdem.deep.rl critic       # step 5: what the critic learns and how much luck it removes
+    uv run --group ml python -m holdem.deep.rl learn fresh critic     # step 5: step 4's runs with the critic
+    uv run --group ml python -m holdem.deep.rl learn pro big          # step 6: 40,000 hands per batch on every core
 """
 
 from __future__ import annotations
 
 import copy
 import math
+import multiprocessing
+import os
 import random
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,8 +45,8 @@ from torch import nn
 
 from ..clone import NUMBERS, OUTPUTS
 from ..env import Table, pros
-from .clone import load, model_path
-from .hunl import HoldemNet
+from .clone import CloneBot, load, model_path
+from .hunl import HoldemNet, load_reader
 
 
 class Policy:
@@ -68,6 +82,12 @@ class Policy:
         return int(torch.multinomial(p, 1, generator=self.dice))
 
 
+def fast_pros(rng: random.Random):
+    """The Pro AI as an opponent, computed with PyTorch: the same probabilities as env.pros (the shipped plain-Python
+    one), about twelve times faster per decision. Training uses this one."""
+    return CloneBot.load("pros", rng.random())
+
+
 @dataclass
 class Batch:
     """The decisions of many hands, one row per decision. `hand` says which hand a row belongs to."""
@@ -97,9 +117,38 @@ def collect(policy: Policy, env: Table, hands: int) -> Batch:
                  torch.tensor(returns), torch.tensor(index), torch.tensor(rewards))
 
 
-def reinforce(policy: Policy, batch: Batch, optimizer: torch.optim.Optimizer) -> float:
+class Critic:
+    """A network that guesses, from a state, the big blinds the hand will end with. It never picks an action."""
+
+    def __init__(self, seed: int = 1, lr: float = 1e-3):
+        torch.manual_seed(seed)
+        self.net = HoldemNet(1, NUMBERS, reader=load_reader())    # same shape as the policy, one output; card reading pre-trained
+        self.optimizer = torch.optim.Adam([w for w in self.net.parameters() if w.requires_grad], lr=lr)
+        self.dice = torch.Generator().manual_seed(seed)
+
+    def value(self, states: torch.Tensor) -> torch.Tensor:
+        """One guess per state, in big blinds."""
+        with torch.no_grad():
+            return self.net(states)[:, 0]
+
+    def fit(self, batch: Batch, steps: int = 30, size: int = 512) -> float:
+        """Move the guesses toward how the hands of this batch really ended (ordinary supervised learning). Returns the last loss."""
+        n = len(batch.returns)
+        for _ in range(steps):
+            rows = torch.randint(n, (min(size, n),), generator=self.dice)
+            loss = nn.functional.smooth_l1_loss(self.net(batch.states[rows])[:, 0], batch.returns[rows])   # like squared error, calmer on -100 hands
+            self.optimizer.zero_grad()
+            loss.backward()
+            self.optimizer.step()
+        return float(loss.detach())
+
+
+def reinforce(policy: Policy, batch: Batch, optimizer: torch.optim.Optimizer, critic: Critic | None = None) -> float:
     """One policy-gradient update from one batch. Returns the loss (only useful to see that it runs)."""
-    better = batch.returns - batch.returns.mean()                 # how much better than this batch's average the hand ended
+    if critic:
+        better = batch.returns - critic.value(batch.states)       # how much better than the critic expected from that very spot
+    else:
+        better = batch.returns - batch.returns.mean()             # how much better than this batch's average the hand ended
     better = better / (better.std() + 1e-8)                       # same scale every batch, so one learning rate fits
     probs = policy.probs(batch.states, batch.masks)
     chosen = probs[torch.arange(len(batch.actions)), batch.actions]      # the probability it gave to what it actually did
@@ -110,33 +159,89 @@ def reinforce(policy: Policy, batch: Batch, optimizer: torch.optim.Optimizer) ->
     return float(loss.detach())
 
 
-def train(policy: Policy, iterations: int = 30, hands: int = 2000, lr: float = 1e-3, seed: int = 1, opponents=pros, say=print) -> list[float]:
-    """collect -> reinforce, `iterations` times. Returns the bb/100 of each batch as it was played (the training curve)."""
+def train(policy: Policy, iterations: int = 30, hands: int = 2000, lr: float = 1e-3, seed: int = 1, opponents=fast_pros, say=print,
+          critic: Critic | None = None, warmup: int = 5, workers: int = 0) -> list[float]:
+    """collect -> reinforce, `iterations` times. Returns the bb/100 of each batch as it was played (the training curve).
+    With a critic: it first watches `warmup` batches without the policy changing, then judges every batch before learning from it.
+    workers: how many processes play the hands (0 = this one)."""
+    if workers:
+        collector = Collector(opponents, seed=seed, workers=workers)
+        try:
+            return _train(policy, lambda: collector.collect(policy, hands), iterations, lr, say, critic, warmup)
+        finally:
+            collector.close()
     env = Table(opponents, seed=seed)
+    return _train(policy, lambda: collect(policy, env, hands), iterations, lr, say, critic, warmup)
+
+
+def _train(policy, play, iterations, lr, say, critic, warmup) -> list[float]:
     optimizer = torch.optim.Adam([w for w in policy.net.parameters() if w.requires_grad], lr=lr)
     curve = []
+    for _ in range(warmup if critic else 0):
+        critic.fit(play(), steps=150)
     for it in range(1, iterations + 1):
-        batch = collect(policy, env, hands)
-        reinforce(policy, batch, optimizer)
+        batch = play()
+        reinforce(policy, batch, optimizer, critic)
+        if critic:
+            critic.fit(batch)                # after judging: the critic never grades hands it has already studied
         curve.append(100 * float(batch.rewards.mean()))
         folds = float((batch.actions == 0).float().mean())
         say(f"  batch {it:3d}: {curve[-1]:+7.0f} bb/100 while playing   folds {100 * folds:3.0f}% of its decisions")
     return curve
 
 
-def evaluate(policy: Policy, hands: int = 4000, seed: int = 1, opponents=pros, sizes=(2, 9)) -> tuple[float, float]:
-    """Play `hands` hands in the environment. Returns (bb/100 won, standard error)."""
-    policy.net.eval()
-    env, rewards = Table(opponents, sizes, seed), []
-    for _ in range(hands):
-        state, mask = env.reset()
-        done = False
-        while not done:
-            state, mask, reward, done = env.step(policy.act(state, mask))
-        rewards.append(reward)
-    mean = sum(rewards) / hands
-    spread = math.sqrt(sum((r - mean) ** 2 for r in rewards) / (hands - 1))
-    return 100 * mean, 100 * spread / math.sqrt(hands)
+def _join(parts: list[Batch]) -> Batch:
+    """Several batches as one; hand numbers keep counting up."""
+    hand, start = [], 0
+    for b in parts:
+        hand.append(b.hand + start)
+        start += len(b.rewards)
+    return Batch(*(torch.cat([getattr(b, name) for b in parts]) for name in ("states", "masks", "actions", "returns")),
+                 torch.cat(hand), torch.cat([b.rewards for b in parts]))
+
+
+_WORKER: dict = {}
+
+
+def _start(opponents, sizes, seed) -> None:
+    """Runs once in every worker process: its own table, its own dice."""
+    torch.set_num_threads(1)
+    me = multiprocessing.current_process()._identity[0]
+    _WORKER["env"] = Table(opponents, sizes, seed * 1000 + me)
+    _WORKER["dice"] = random.Random(seed * 1000 + me)
+
+
+def _work(job) -> Batch:
+    net, hands = job
+    return collect(Policy(net, _WORKER["dice"].randrange(2 ** 31)), _WORKER["env"], hands)
+
+
+class Collector:
+    """collect() on several cores: every worker process plays its share of the hands with a copy of the network."""
+
+    def __init__(self, opponents=fast_pros, sizes=(2, 9), seed: int = 1, workers: int | None = None):
+        self.workers = workers or max(1, (os.cpu_count() or 2) - 1)
+        self.pool = multiprocessing.get_context("spawn").Pool(self.workers, _start, (opponents, sizes, seed))
+
+    def collect(self, policy: Policy, hands: int) -> Batch:
+        share = -(-hands // self.workers)
+        return _join(self.pool.map(_work, [(policy.net, share)] * self.workers))
+
+    def close(self) -> None:
+        self.pool.terminate()
+
+
+def evaluate(policy: Policy, hands: int = 4000, seed: int = 1, opponents=pros, sizes=(2, 9), workers: int = 0) -> tuple[float, float]:
+    """Play `hands` hands in the environment. Returns (bb/100 won, standard error). workers: processes (0 = this one)."""
+    if workers:
+        collector = Collector(opponents, sizes, seed, workers)
+        try:
+            rewards = collector.collect(policy, hands).rewards
+        finally:
+            collector.close()
+    else:
+        rewards = collect(policy, Table(opponents, sizes, seed), hands).rewards
+    return 100 * float(rewards.mean()), 100 * float(rewards.std()) / math.sqrt(len(rewards))
 
 
 CELLS = ("fold", "check/call", "raise <0.3 pot", "raise 0.3-0.45", "raise 0.45-0.6", "raise 0.6-0.8", "raise 0.8-1.1",
@@ -163,19 +268,49 @@ def show_batch(hands: int = 2000) -> None:
         print(f"  {name:16s} {100 * share:5.1f}%  {'#' * round(60 * share)}")
 
 
+def show_critic(hands: int = 2000, batches: int = 6) -> None:
+    policy, env, critic = Policy.from_pro(seed=1), Table(pros, seed=1), Critic()
+    exam = collect(policy, Table(pros, seed=77), 2 * hands)            # hands the critic never studies
+
+    def left() -> float:
+        return float(((exam.returns - critic.value(exam.states)) ** 2).mean())
+
+    plain = float(((exam.returns - exam.returns.mean()) ** 2).mean())
+    print(f"noise per decision when every hand is compared with the average hand: {plain:.0f} (squared bb)")
+    for b in range(1, batches + 1):
+        critic.fit(collect(policy, env, hands), steps=150)
+        print(f"  after {b * hands:6,} hands studied: {left():.0f} left when compared with the critic's guess ({100 * (1 - left() / plain):+.0f}%)")
+    print("\nwhat it guesses for a few spots of the exam (the hand's real result next to it):")
+    guess = critic.value(exam.states)
+    for row in torch.argsort(guess)[[0, 1, len(guess) // 4, len(guess) // 2, 3 * len(guess) // 4, -2, -1]]:
+        cards = " ".join(_card(int(c)) for c in exam.states[row, :7] if c < 52)
+        print(f"  {cards:22s} guess {float(guess[row]):+6.1f} bb   this hand ended {float(exam.returns[row]):+6.1f}")
+
+
+def _card(c: int) -> str:
+    from ..cards import code
+    return code(c)
+
+
 def main() -> None:
     torch.set_num_threads(1)
+    if sys.argv[1:] == ["critic"]:
+        return show_critic()
     if sys.argv[1:] == ["collect"]:
         return show_batch()
     if sys.argv[1:2] == ["learn"]:
         start = sys.argv[2] if len(sys.argv) > 2 else "fresh"
+        big = "big" in sys.argv[3:]                                  # twenty times the hands per batch, on every core
+        cores = max(1, (os.cpu_count() or 2) - 1)
+        hands, workers, exam = (40_000, cores, 100_000) if big else (2000, 0, 4000)
         policy = Policy.from_pro() if start == "pro" else Policy.fresh()
         lr = 1e-4 if start == "pro" else 1e-3                       # a trained network is nudged more gently
-        before = evaluate(policy, seed=99)
+        before = evaluate(policy, exam, seed=99, opponents=fast_pros, workers=workers)
         print(f"start ({start}): {before[0]:+.0f} ±{before[1]:.0f} bb/100 against Pro AIs")
-        train(policy, lr=lr)
-        after = evaluate(policy, seed=99)
-        print(f"after 30 batches of 2,000 hands: {after[0]:+.0f} ±{after[1]:.0f} bb/100 (same test hands as the start)")
+        began = time.time()
+        train(policy, hands=hands, lr=lr, critic=Critic() if "critic" in sys.argv[3:] else None, workers=workers)
+        after = evaluate(policy, exam, seed=99, opponents=fast_pros, workers=workers)
+        print(f"after 30 batches of {hands:,} hands ({time.time() - began:.0f} s): {after[0]:+.0f} ±{after[1]:.0f} bb/100 (same test tables as the start)")
         return
     for name, policy in (("fresh network (random weights)", Policy.fresh()), ("copy of the Pro AI", Policy.from_pro())):
         won, se = evaluate(policy)

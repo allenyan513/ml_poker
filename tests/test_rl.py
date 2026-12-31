@@ -6,7 +6,7 @@ torch = pytest.importorskip("torch")
 
 from holdem.bots import RandomBot  # noqa: E402
 from holdem.clone import OUTPUTS  # noqa: E402
-from holdem.deep.rl import Batch, Policy, collect, evaluate, reinforce  # noqa: E402
+from holdem.deep.rl import Batch, Collector, Critic, Policy, collect, evaluate, reinforce, train  # noqa: E402
 from holdem.env import Table  # noqa: E402
 
 
@@ -55,3 +55,47 @@ def test_reinforce_makes_the_rewarded_action_more_likely():
         reinforce(policy, batch, optimizer)
     after = policy.probs(states[:1], masks[:1])[0].detach()
     assert after[1] > before[1] and after[0] < before[0]
+
+
+def test_the_critic_learns_what_a_spot_is_worth_and_the_rule_then_judges_against_it():
+    """Two spots: one always ends at +5, the other at -5. The critic learns both; judged against it, nothing is left to learn."""
+    env = Table(randoms, sizes=(2, 2), seed=1)
+    good, mask = env.reset()
+    bad, _ = Table(randoms, sizes=(6, 6), seed=2).reset()
+    states = torch.tensor([good, bad] * 8, dtype=torch.float32)
+    returns = torch.tensor([5.0, -5.0] * 8)
+    batch = Batch(states, torch.tensor([mask] * 16), torch.tensor([1] * 16), returns, torch.arange(16), returns)
+    critic = Critic(seed=1)
+    critic.fit(batch, steps=400)
+    guess = critic.value(states[:2])
+    assert guess[0] > 3 and guess[1] < -3
+    policy = Policy.fresh(seed=1)
+    before = policy.probs(states[:2], batch.masks[:2]).detach().clone()
+    reinforce(policy, batch, torch.optim.SGD(policy.net.parameters(), lr=0.05), critic)
+    moved_with = (policy.probs(states[:2], batch.masks[:2]).detach() - before).abs().max()
+    policy = Policy.fresh(seed=1)
+    reinforce(policy, batch, torch.optim.SGD(policy.net.parameters(), lr=0.05))
+    moved_without = (policy.probs(states[:2], batch.masks[:2]).detach() - before).abs().max()
+    assert moved_without > 0                                          # judged against the average hand, luck looks like skill
+
+
+def test_training_with_a_critic_runs():
+    lines = []
+    curve = train(Policy.fresh(seed=1), iterations=2, hands=30, opponents=randoms, say=lines.append, critic=Critic(), warmup=1)
+    assert len(curve) == len(lines) == 2
+
+
+def test_collecting_on_several_cores_gives_one_well_formed_batch():
+    from holdem.env import randoms as importable                     # worker processes must be able to import the opponents
+    collector = Collector(importable, seed=1, workers=2)
+    try:
+        policy = Policy.fresh(seed=1)
+        batch = collector.collect(policy, 41)
+        again = collector.collect(policy, 41)
+    finally:
+        collector.close()
+    n = len(batch.actions)
+    assert len(batch.rewards) == 42                                   # 41 hands shared between 2 workers, rounded up
+    assert sorted(set(batch.hand.tolist())) == list(range(42)) and torch.equal(batch.returns, batch.rewards[batch.hand])
+    assert bool(batch.masks[torch.arange(n), batch.actions].all())
+    assert not torch.equal(batch.rewards, again.rewards)              # the workers go on to new hands, they do not replay
