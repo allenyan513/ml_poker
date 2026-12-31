@@ -35,38 +35,25 @@ from dataclasses import asdict
 
 from .cards import code, describe, pretty
 from .cli import AI, DEAL_NAMES, STREET_NAMES, Table, _make_bot
-from .clone import PERSONAS, CloneBot
+from .clone import CloneBot
 from .game import Action, Game, IllegalAction
 from .odds import hint as make_hint
 
 HUMAN = 0  # you always sit in seat 0
 
 # The page picks a level for each opponent seat, not a character: LEVELS is the menu. Who actually sits there is drawn
-# from that level's pool when the game starts and stays secret until the game is over, so every game is a new table to
-# figure out. CAST names the characters for that reveal:
+# from that level's pool when the game starts and stays secret until the game is over. CAST names them for that reveal:
 #   a          the Blueprint AI (Phase 3). It only knows heads-up play, so it is only in the draw ("solo") when the
 #              game has one opponent; once it can play at a full table it simply moves into "pool".
-#   p:<key>    the clone of professional players leaning toward one character (holdem/clone.py PERSONAS)
+#   p          the Pro AI: the network that copies professional players (holdem/clone.py), any table size
 #   c / t / l  the three hand-written rule bots (holdem/bots.py)
-# The levels are measured, not guessed: how much the strongest player we have, the Blueprint AI, wins from each
-# character heads-up on the real engine (20,000 hands with duplicate deals, bb/100, standard error 4 to 13; the number
-# after each entry). Hard: up to 25. Medium: up to 60. Easy: more. Measured 2026-12-25, heads-up only: nothing here says
-# how they rank at a six-player table. The average against all eight others ranks them differently (the tight rule
-# bot comes first, the maniac last by far because anyone who just calls beats it), so the maniac may be too easy for
-# its level once a player has found it out.
-CAST = {
-    "a": AI.name,                                                                                       # the yardstick
-    "p:rock": PERSONAS["rock"].name, "p:pro": PERSONAS["pro"].name, "p:gambler": PERSONAS["gambler"].name,   # 14, 16, 25
-    "p:maniac": PERSONAS["maniac"].name, "t": "Tight bot",                                             # 41, 53
-    "p:station": PERSONAS["station"].name, "l": "Loose bot", "c": "Passive bot",                       # 67, 88, 144
-}
+# The levels are measured with the ring arena (holdem/ring.py): each rule bot alone among Pro AIs, at 2 to 9 seats.
+# The tight bot loses about 20 bb/100 there at every table size, the loose and the passive one 35 to 120.
+CAST = {"a": AI.name, "p": "Pro AI", "t": "Tight bot", "l": "Loose bot", "c": "Passive bot"}
 LEVELS = (
-    {"key": "easy", "name": "Easy", "about": "Makes big, readable mistakes.",
-     "pool": ("p:station", "l", "c"), "solo": ()},
-    {"key": "medium", "name": "Medium", "about": "Has a clear habit you can find and punish.",
-     "pool": ("p:maniac", "t"), "solo": ()},
-    {"key": "hard", "name": "Hard", "about": "Plays like a professional.",
-     "pool": ("p:pro", "p:rock", "p:gambler"), "solo": ("a",)},
+    {"key": "easy", "name": "Easy", "about": "Makes big, readable mistakes.", "pool": ("l", "c"), "solo": ()},
+    {"key": "medium", "name": "Medium", "about": "Has a clear habit you can find and punish.", "pool": ("t",), "solo": ()},
+    {"key": "hard", "name": "Hard", "about": "Plays like a professional.", "pool": ("p",), "solo": ("a",)},
 )
 POOLS = {lv["key"]: lv for lv in LEVELS}
 MAX_BOTS = 5
@@ -170,7 +157,7 @@ class Session:
         self.buyins = [0] * (len(keys) + 1)  # how many times each seat has rebought
         self.ended = False
         self.game = Game(names, stack=cfg["stack"], sb=cfg["sb"], bb=cfg["bb"], seed=seed)
-        self.bots = [None] + [CloneBot.load(bot_rng.random(), persona=k[2:]) if k.startswith("p:") else _make_bot(k, bot_rng.random())
+        self.bots = [None] + [CloneBot.load(bot_rng.random()) if k == "p" else _make_bot(k, bot_rng.random())
                               for k in keys]
         self.hint_rng = random.Random(seed)  # hints use their own random source, so they do not disturb the deal order
         self.stats = {"hands": 0, "won": 0, "biggest": 0}

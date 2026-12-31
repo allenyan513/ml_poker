@@ -11,7 +11,6 @@ git clone --depth 1 https://github.com/uoftcprg/phh-dataset data/phh/phh-dataset
 uv run python -m holdem.phh        # replay them on our engine and check the final stacks
 pnpm poker:clone --train           # train a clone of the professionals (about 5 seconds); --who pluribus or --who MrBlue for others
 pnpm poker:clone --style           # style numbers: the real players next to six clones playing each other
-pnpm poker:clone --personas        # style numbers of the five characters (step 3)
 pnpm poker:clone --export          # write the trained clone as src/holdem/data/clone.json.gz (the file the game ships)
 pnpm poker --bots ppppp            # sit down at a six-player table with five of them (the letter p mixes with c / t / l; no PyTorch needed)
 ```
@@ -107,7 +106,12 @@ and `deep/clone.py` imports it for training, so the network is shown the same in
   **Casual** seats the three rule-based styles, drawn at random per seat and revealed when the game ends.
   The random bot is no longer offered on the web; it stays in the code as a yardstick.
 
-## Step 3: one network, five characters (`PERSONAS` in `clone.py`)
+## Step 3: one network, five characters (removed 2026-12-30)
+
+> The characters were taken out of the code on 2026-12-30 to keep it simple: one Blueprint AI, one Pro AI, the rule
+> bots. `PERSONAS`, `clone --personas` and the specs `clone:<persona>` no longer exist; the Solid pro below is the
+> Pro AI (`clone`). This step and the character rows in step 4 stay as a record of what was measured. The web levels
+> are now Hard = Pro AI (heads-up also the Blueprint AI), Medium = Tight bot, Easy = Loose bot and Passive bot.
 
 The clone copies 13 professionals who all play alike, so a table of clones was five copies of one solid player.
 Until there is data with really different people in it, characters are made by leaning the one network we have:
@@ -151,9 +155,9 @@ round each time, so every player holds every hand of the deal, in that position,
 at 100 bb every hand.
 
 ```
-pnpm poker:ring                                   # random tables: each deal seats six different players of the eight web characters
-pnpm poker:ring --table clone:maniac,clone:pro*5  # one fixed table: a maniac among five solid pros
-pnpm poker:ring --pool t,l,c,clone:pro --seats 3 --deals 2000
+pnpm poker:ring --seats 4                # random tables drawn from the Pro AI and the three rule bots
+pnpm poker:ring --table "t,clone*5"       # one fixed table: the tight bot among five Pro AIs
+pnpm poker:ring --pool t,l,c,clone --seats 3 --deals 2000
 ```
 
 The Blueprint AI and the Phase 4 network are refused: they were trained for two players.
@@ -259,5 +263,7 @@ players may gain a little (+6 ±2 taken together). Heads-up, the thing it was me
 opens four hands out of five from the button. Not adopted; the shipped clone is the same file as before. Heads-up play
 needs heads-up hands.
 
-**Next**: the large online collection in the same dataset (36 million hands of ordinary players from 2009, including six-player tables), grouped by style
-(loose, tight, passive, wild), one clone per group. Two things have to be checked in the files first: whether a player keeps one id across hands, and how much of the hole cards is visible.
+**The large online collection was looked at and set aside** (2026-12-28). The 36 million HandHQ hands in the same dataset have tables of 2 to 10 players
+(4.3 million heads-up) and stable obfuscated player ids (33,764 players with 1,000 hands or more), but hole cards are only shown at showdown: 12% of
+the decisions have visible cards, and of those 42 million only 31,000 are folds, so cloning from it directly would teach a network never to fold.
+One site (8 million hands) records no stack sizes. The files were deleted; the next step is reinforcement learning instead.

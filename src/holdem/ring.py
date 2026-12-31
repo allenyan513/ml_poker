@@ -12,8 +12,8 @@ that deal, in that position, exactly once; what is left is mostly the difference
 Two ways to fill the table:
 
     uv run ring                                  # random tables: each deal seats six different players from the pool
-    uv run ring --pool clone:pro,clone:maniac,t,l,c,clone:rock,clone:station
-    uv run ring --table clone:maniac,clone:pro*5 # one fixed table: a maniac among five solid pros
+    uv run ring --pool clone,t,l,c
+    uv run ring --table "t,clone*5"                  # one fixed table: the tight bot among five Pro AIs
     uv run ring --seats 3 --deals 2000           # smaller table, fewer deals
 
 Results are in bb/100 with the standard error after ±. With random tables a player's number is its average over the
@@ -30,9 +30,9 @@ from .arena import BB, SB, STACK, make_bot
 from .arena import label as arena_label
 from .game import Game
 
-POOL = ("clone:pro", "clone:rock", "clone:gambler", "clone:maniac", "clone:station", "t", "l", "c")  # the web cast
+POOL = ("clone", "t", "l", "c")   # the web cast that plays at any table size
 HEADS_UP_ONLY = ("bp", "net")   # trained for two players: at a bigger table they would only ever fall back
-RULE_BOTS = {"t": "Tight bot", "l": "Loose bot", "c": "Passive bot"}   # the web names: "Calling station" is also a clone
+RULE_BOTS = {"t": "Tight bot", "l": "Loose bot", "c": "Passive bot"}   # the web names
 
 
 def label(spec: str) -> str:
@@ -116,7 +116,7 @@ def session(pool=POOL, table=None, seats: int = 6, deals: int = 2000, seed: int 
 
 
 def parse_table(text: str) -> list[str]:
-    """'clone:maniac,clone:pro*5' -> one maniac and five solid pros."""
+    """'t,clone*5' -> the tight bot and five Pro AIs."""
     table = []
     for part in (p.strip() for p in text.split(",")):
         if not part:
@@ -135,8 +135,8 @@ def main(argv=None, out=None) -> None:
 
     out = out or sys.stdout
     parser = argparse.ArgumentParser(prog="ring", description="Several bots share one table on the real engine")
-    parser.add_argument("--pool", default=",".join(POOL), help="players to draw each table from, comma-separated (default: the eight web characters)")
-    parser.add_argument("--table", help="one fixed table instead, e.g. clone:maniac,clone:pro*5")
+    parser.add_argument("--pool", default=",".join(POOL), help="players to draw each table from, comma-separated (default: the Pro AI and the three rule bots)")
+    parser.add_argument("--table", help="one fixed table instead, e.g. t,clone*5")
     parser.add_argument("--seats", type=int, default=6, help="players per table when drawing from the pool (default 6)")
     parser.add_argument("--deals", type=int, default=2000, help="duplicate deals, each played once per seat (default 2,000)")
     parser.add_argument("--workers", type=int, help="number of processes (default: one per core)")

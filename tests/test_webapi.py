@@ -212,7 +212,7 @@ def test_bad_requests_are_refused_and_change_nothing():
     s = Session(seed=1)
     assert json.loads(s.step()) == {"ok": False, "error": "No game has been started yet"}
     for bad in ['{"bots": ["expert"]}', '{"bots": []}', '{"bots": ["easy", "easy", "easy", "easy", "easy", "easy"]}', '{"bots": "easy"}',
-                '{"bots": [1]}', '{"bots": ["a"]}', '{"bots": ["p:pro"]}', '{"rebuy": 1}',
+                '{"bots": [1]}', '{"bots": ["a"]}', '{"bots": ["p"]}', '{"rebuy": 1}',
                 '{"sb": 5, "bb": 2}', '{"stack": 1}', '{"stack": "200"}', "not json", "[1]"]:
         r = json.loads(s.new_game(bad))
         assert not r["ok"] and r["error"], bad
@@ -304,8 +304,8 @@ def test_levels_cover_the_whole_cast_and_the_blueprint_only_sits_heads_up():
             keys = webapi.cast(levels, random.Random(seed))
             assert len(keys) == n and all(k in webapi.POOLS["hard"]["pool"] + webapi.POOLS["hard"]["solo"] for k in keys)
             seen[n].update(keys)
-    assert seen[1] == {"a", "p:pro", "p:rock", "p:gambler"}      # heads-up, the blueprint is one of the hard opponents
-    assert seen[3] == {"p:pro", "p:rock", "p:gambler"}           # it never sits at a table with more players
+    assert seen[1] == {"a", "p"}      # heads-up, the blueprint is one of the hard opponents
+    assert seen[3] == {"p"}           # it never sits at a table with more players
 
 
 def test_each_seat_gets_a_character_of_its_level_and_keeps_it_secret_until_the_end():
@@ -318,8 +318,8 @@ def test_each_seat_gets_a_character_of_its_level_and_keeps_it_secret_until_the_e
         r = json.loads(s.new_game(json.dumps({"bots": levels})))
         for bot, key, level in zip(s.bots[1:], s.keys[1:], levels):
             assert key in webapi.POOLS[level]["pool"]
-            if key.startswith("p:"):
-                assert isinstance(bot, CloneBot) and bot.persona.key == key[2:]
+            if key == "p":
+                assert isinstance(bot, CloneBot)
             else:
                 assert isinstance(bot, Bot) and not isinstance(bot, BlueprintBot) and bot.style.key == key
         assert [(seat["key"], seat["level"], seat["style"]) for seat in r["seats"][1:]] == [
