@@ -78,3 +78,23 @@ def test_describe_hole():
     assert describe_hole(cards("8c 8d")) == "Pocket 8"
     assert describe_hole(cards("Js As")) == "A J suited"
     assert describe_hole(cards("7c Kh")) == "K 7 offsuit"
+
+
+def test_quick_equity_reads_the_table_before_the_flop_and_keeps_the_simulation_noise():
+    """Before the flop the rule bots read a table instead of simulating; mean and spread must match the simulation."""
+    import statistics
+
+    from holdem import preflop
+    from holdem.odds import equity, quick_equity
+    rng = random.Random(1)
+    table = preflop.crowd()
+    assert len(table) == 169 and all(len(row) == 8 for row in table)
+    assert all(row[0] > row[-1] for row in table)                         # every hand is worth less against more opponents
+    hole = list(preflop.combos("AKs")[0])
+    simulated = [equity(hole, [], 3, 300, rng) for _ in range(300)]
+    quick = [quick_equity(hole, [], 3, 300, rng) for _ in range(300)]
+    assert statistics.mean(quick) == pytest.approx(statistics.mean(simulated), abs=0.01)
+    assert statistics.stdev(quick) == pytest.approx(statistics.stdev(simulated), rel=0.25)
+    board = [0, 5, 22]
+    rest = [c for c in range(52) if c not in board][:2]
+    assert quick_equity(rest, board, 2, 50, random.Random(4)) == equity(rest, board, 2, 50, random.Random(4))   # after the flop: unchanged
