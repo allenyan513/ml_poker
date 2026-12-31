@@ -15,6 +15,8 @@ uv run --group ml python -m holdem.deep.rl learn pro      # step 4: the same rul
 uv run --group ml python -m holdem.deep.rl critic         # step 5: what the critic learns and how much luck it removes
 uv run --group ml python -m holdem.deep.rl learn fresh critic     # step 5: step 4's runs with the critic
 uv run --group ml python -m holdem.deep.rl learn pro big          # step 6: 40,000 hands per batch on every core (4 minutes)
+uv run --group ml python -m holdem.deep.rl learn pro big ppo      # step 7: the same with PPO; saves data/models/rl-pro-ppo.pt
+uv run --group ml ring --table "rl:pro-ppo,clone*5"               # step 7: seat the saved policy in the ring arena
 ```
 
 ## Step 1: the table as an environment (`env.py`)
@@ -158,7 +160,114 @@ minutes, tested on 100,000 hands before and after:
   no longer sees what playing one could win. A local optimum; keeping some exploration alive is what PPO's entropy
   bonus is for.
 
+## Step 7: PPO (`ppo`), and what training against one opponent buys
+
+The plain rule may use a batch once. PPO reuses it (4 passes in pieces of 4,096 decisions, about 60 updates per
+batch instead of 1) and stays honest with a limit: the ratio "probability now / probability when the hand was
+played" is only credited within 0.8 to 1.2. It also pays a small bonus for entropy, so the network keeps trying
+things. Same 30 batches of 40,000 hands, four minutes:
+
+| Start | Rule | bb/100 against Pro AIs, 100,000 hands at unseen tables |
+|---|---|---|
+| Copy of the Pro AI | plain policy gradient (step 6) | +11.3 ±2.2 |
+| Copy of the Pro AI | PPO, learning rate 1e-4 / 3e-5 | +44.5 ±5.1 / +48.0 ±4.5 |
+| Fresh network | plain policy gradient (step 6) | −25 (folds 95%) |
+| Fresh network | PPO, entropy 0.01 | +105.3 ±7.5 |
+| Fresh network | PPO, entropy 0.05 | still about −16 after 30 batches (slower) |
+
+A network that knew nothing four minutes earlier beats the Pro AI by 105 bb/100. Too good, so it was checked with
+independent code: saved policies (`Policy.save`, `RLBot`, arena spec `rl:<name>`) seated in the ring arena, on the
+real engine with duplicate deals against the shipped plain-Python Pro AI. 9,000 hands per table, bb/100:
+
+| One player among five ... | Pro AIs | Tight bots | Passive bots | Loose bots |
+|---|---|---|---|---|
+| Pro AI | 0 | +23 ±12 | +93 ±18 | |
+| PPO from the Pro AI | +34 ±15 | −132 ±25 | −191 ±35 | −92 ±31 |
+| PPO from scratch | +62 ±37 | −906 ±51 | −1,695 ±78 | −1,404 ±65 |
+
+So the numbers are real, and they mean something narrow. What the policies do, as shares of their decisions:
+
+| | Fold | Call | Raise up to pot | Overbet | All-in |
+|---|---|---|---|---|---|
+| Pro AI | 50% | 30% | 18% | 2% | 0% |
+| PPO from the Pro AI | 37% | 12% | 41% | 9% | 1% |
+| PPO from scratch | 14% | 10% | 26% | 48% | 3% |
+
+The Pro AI folds too often to big bets (it copied professionals who rarely faced a player betting twice the pot with
+nothing), and the learner found that: bet huge with almost anything. Against bots that simply call, that loses a
+stack every few hands. Reinforcement learning maximizes reward **in the environment it is given**; with one kind of
+opponent in the environment, the result is the best answer to that opponent, not a good poker player. The Pro AI's
+copy lost its good habits the same way, only more slowly.
+
+This is the reason for the next steps, not a failure of PPO: the opponents have to vary (rule bots, Pro AIs, earlier
+versions of the learner), and the exam has to be several tables, with the worst one counting.
+
+## Step 8: mixed training tables (and faster rule bots to afford them)
+
+Mixed tables (`mixed`: each seat a Pro AI two times in five, otherwise one of the three rule bots) and a four-table
+exam (`exam`: the learner alone among Pro AIs, Tight bots, Loose bots and Passive bots; the worst table counts) are
+written. A first training on them was stopped: mixed tables ran at 915 hands a second, six times slower than
+tables of Pro AIs, because a rule bot simulates 300 deals for every decision.
+
+61% of that was before the flop, where the answer depends only on the starting hand and the number of opponents.
+`preflop.crowd()` is that table (`src/holdem/data/preflop_crowd.json`, 8 KB: the 169 starting hands against 1 to 8
+random hands, 200,000 simulations each, rebuilt in 3.5 minutes with `python -m holdem.preflop --crowd`), and
+`odds.quick_equity` reads it and draws the simulation's noise on top, so a bot still plays borderline hands
+sometimes, as before. After the flop nothing changed.
+
+| Collecting hands, 9 workers | Before | After |
+|---|---|---|
+| Six rule bots on one core (ring arena) | 49 | 215 |
+| Mixed tables | 915 | 2,196 |
+| Tight bots / Passive bots | | 2,730 / 974 |
+| Pro AIs | 5,742 | 5,503 |
+
+The bots play as before, within the error (same 2,000 duplicate deals, bb/100): Tight bot among Pro AIs −24 ±10 →
+−31 ±10, Loose bot −60 ±17 → −95 ±18 (−89 when it was first measured), Passive bot −131 ±15 → −116 ±15; the three
+of them at one table 233 / 93 / −326 → 198 / 124 / −322 (±27). The web's Easy and Medium opponents are these same
+bots, so they got faster in the browser too.
+
+The exam on the policies of step 7 (30,000 hands per table):
+
+| | Pro AIs | Tight bots | Loose bots | Passive bots |
+|---|---|---|---|---|
+| Pro AI | +4 ±5 | +16 ±7 | +34 ±10 | +117 ±11 |
+| PPO from the Pro AI, trained on Pro AIs | +63 ±9 | −120 ±15 | −92 ±20 | −176 ±24 |
+
+The Pro AI's row is the bar: no table lost.
+
+**Training on mixed tables.** Same PPO, same 30 batches of 40,000 hands (8 to 10 minutes now), only the opponents
+changed. The exam, 30,000 hands per table, bb/100:
+
+| | Pro AIs | Tight bots | Loose bots | Passive bots |
+|---|---|---|---|---|
+| Pro AI | +2 ±5 | +26 ±8 | +41 ±10 | +99 ±11 |
+| PPO from the Pro AI, trained on Pro AIs (step 7) | +63 ±9 | −120 ±15 | −92 ±20 | −176 ±24 |
+| **PPO from the Pro AI, mixed tables** (`rl:pro-mixed`) | +13 ±8 | +114 ±11 | +257 ±15 | +622 ±23 |
+| PPO from scratch, mixed tables (`rl:fresh-mixed`) | +7 ±9 | +3 ±9 | +46 ±16 | +121 ±27 |
+
+Checked in the ring arena (real engine, duplicate deals, the shipped Pro AI; six players, 9,000 hands per table):
+
+| One player among five ... | Pro AIs | Tight bots | Loose bots | Passive bots | 2 Pro AIs + one of each bot |
+|---|---|---|---|---|---|
+| Pro AI | 0 | +23 ±12 | | +93 ±18 | +40 ±8 |
+| `rl:pro-mixed` | +21 ±12 | +78 ±18 | +234 ±24 | +658 ±36 | +206 ±22 |
+| `rl:fresh-mixed` | −2 ±14 | +7 ±14 | +73 ±24 | +126 ±42 | +22 ±25 |
+
+- **The environment decides what is learned.** Nothing in the algorithm changed between step 7 and this table.
+  With one kind of opponent the learner became a specialist that lost everywhere else; with four kinds it wins at
+  every table.
+- **From the Pro AI it keeps what it knew and adds what the Pro AI never did**: taking far more from weak players
+  (six times as much from the Passive bot), while no longer losing to anyone.
+- **From scratch, eight minutes reach about the Pro AI's level** on all four tables, with no human hand ever shown
+  to it. The Pro AI needed 10,000 hands of professionals.
+
+Limits: all four opponents of the exam were also in training, and the three rule bots never change, so part of the
+gain is knowing these particular bots. How it does against a player it has never met (a person, the Blueprint AI
+heads-up, an earlier version of itself) is not measured. Its own weaknesses are not measured either: the step-7
+experiment (train a fresh learner against it) is the way to look for them.
+
 ## Not done yet
 
-Repeating the gain over several seeds, luck removal at all-ins, PPO, opponent profiles in the state, self-play. Open design
+Looking for the new policy's own holes, self-play, luck removal at all-ins, opponent profiles in the state, self-play. Open design
 questions are collected in issue #20.

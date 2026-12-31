@@ -7,6 +7,11 @@ probabilities, and the action is drawn from them.
 Step 3, experience. collect() lets the policy play hands and writes down every decision it made: what it saw, what
 it was allowed to do, what it did, and how the hand ended. That record is all a learning rule gets to look at.
 
+Step 7, PPO. The plain rule may use a batch once: after one change the network is no longer the one that played
+those hands. PPO reuses the batch for many small updates and stays honest by a limit: no action's probability may be
+credited beyond 20% above or below what it was when the hands were played. It also pays a small bonus for staying
+undecided (entropy), so the network does not stop trying things too early.
+
 Step 6, speed. Training opponents are the Pro AI computed with PyTorch (fast_pros) instead of plain Python, and
 Collector plays the hands on every core: 165 -> 5,700 hands a second.
 
@@ -26,6 +31,7 @@ little less likely. One small change to the network per batch, then play again w
     uv run --group ml python -m holdem.deep.rl critic       # step 5: what the critic learns and how much luck it removes
     uv run --group ml python -m holdem.deep.rl learn fresh critic     # step 5: step 4's runs with the critic
     uv run --group ml python -m holdem.deep.rl learn pro big          # step 6: 40,000 hands per batch on every core
+    uv run --group ml python -m holdem.deep.rl learn pro big ppo      # step 7: the same with PPO
 """
 
 from __future__ import annotations
@@ -43,10 +49,12 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from ..clone import NUMBERS, OUTPUTS
+from ..bots import Bot
+from ..clone import NUMBERS, OUTPUTS, allowed, encode, realize
 from ..env import Table, pros
 from .clone import CloneBot, load, model_path
 from .hunl import HoldemNet, load_reader
+from .strength import default_dir as models_dir
 
 
 class Policy:
@@ -70,6 +78,24 @@ class Policy:
             raise FileNotFoundError(f"No model file: {path}. Train it first (5 seconds): pnpm poker:clone --train")
         return cls(copy.deepcopy(load(path)[1]), seed)
 
+    def save(self, name: str, folder: Path | None = None) -> Path:
+        """Write the network to data/models/rl-<name>.pt (self-contained)."""
+        path = (folder or models_dir()) / f"rl-{name}.pt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        net = self.net
+        torch.save({"width": net.seen[0].out_features, "dim": net.cards.card.embedding_dim, "state": net.state_dict()}, path)
+        return path
+
+    @classmethod
+    def load(cls, name: str, seed: int | None = None, folder: Path | None = None) -> "Policy":
+        path = (folder or models_dir()) / f"rl-{name}.pt"
+        if not path.exists():
+            raise FileNotFoundError(f"No model file: {path}. Train it first: python -m holdem.deep.rl learn pro big ppo")
+        saved = torch.load(path, weights_only=True)
+        net = HoldemNet(OUTPUTS, NUMBERS, saved["width"], saved["dim"])
+        net.load_state_dict(saved["state"])
+        return cls(net.eval(), seed)
+
     def probs(self, states: torch.Tensor, masks: torch.Tensor) -> torch.Tensor:
         """One row of action probabilities per state. Illegal cells get 0. Gradients flow, so this is what learns later."""
         scores = self.net(states).masked_fill(~masks, -1e9)
@@ -82,10 +108,62 @@ class Policy:
         return int(torch.multinomial(p, 1, generator=self.dice))
 
 
+class RLBot:
+    """A trained policy at a real table: the same act(view) as every other bot, so the arenas can seat it."""
+
+    name = "RL"
+    _loaded: dict = {}
+
+    def __init__(self, policy: Policy, seed=None):
+        self.policy, self.rng = policy, random.Random(seed)
+
+    @classmethod
+    def load(cls, name: str, seed=None) -> "RLBot":
+        if name not in cls._loaded:
+            torch.set_num_threads(1)
+            cls._loaded[name] = Policy.load(name).net
+        return cls(Policy(cls._loaded[name], random.Random(seed).randrange(2 ** 31)), seed)
+
+    def act(self, view):
+        return realize(view, self.policy.act(encode(view), allowed(view)), self.rng)
+
+
 def fast_pros(rng: random.Random):
     """The Pro AI as an opponent, computed with PyTorch: the same probabilities as env.pros (the shipped plain-Python
     one), about twelve times faster per decision. Training uses this one."""
     return CloneBot.load("pros", rng.random())
+
+
+def tights(rng: random.Random):
+    return Bot("t", seed=rng.random())
+
+
+def looses(rng: random.Random):
+    return Bot("l", seed=rng.random())
+
+
+def passives(rng: random.Random):
+    return Bot("c", seed=rng.random())
+
+
+def mixed(rng: random.Random):
+    """Every seat on its own: a Pro AI two times in five, otherwise one of the three rule bots. So the learner meets
+    tables of every make-up: all professionals, all callers, and everything between."""
+    return rng.choice((fast_pros, fast_pros, tights, looses, passives))(rng)
+
+
+EXAM = (("Pro AIs", fast_pros), ("Tight bots", tights), ("Loose bots", looses), ("Passive bots", passives))
+
+
+def exam(policy: Policy, hands: int = 30_000, seed: int = 7, workers: int | None = None) -> dict:
+    """The learner alone among each kind of opponent, tables of 2 to 9. Returns {name: (bb/100, standard error)}."""
+    workers = workers or max(1, (os.cpu_count() or 2) - 1)
+    return {name: evaluate(policy, hands, seed, opponents, workers=workers) for name, opponents in EXAM}
+
+
+def show_exam(say, title: str, result: dict) -> None:
+    worst = min(result, key=lambda k: result[k][0])
+    say(f"{title:28s}" + "".join(f"{name}: {won:+6.0f} ±{se:<4.0f}" for name, (won, se) in result.items()) + f" worst: {worst}")
 
 
 @dataclass
@@ -159,29 +237,55 @@ def reinforce(policy: Policy, batch: Batch, optimizer: torch.optim.Optimizer, cr
     return float(loss.detach())
 
 
+def ppo(policy: Policy, batch: Batch, optimizer: torch.optim.Optimizer, critic: Critic | None = None,
+        epochs: int = 4, size: int = 4096, clip: float = 0.2, entropy: float = 0.01) -> float:
+    """Proximal policy optimization on one batch: `epochs` passes in pieces of `size` decisions.
+    Returns how far the policy moved: the mean change of the taken actions' probabilities, as a ratio minus 1."""
+    n = len(batch.actions)
+    rows = torch.arange(n)
+    better = batch.returns - (critic.value(batch.states) if critic else batch.returns.mean())
+    better = better / (better.std() + 1e-8)
+    with torch.no_grad():
+        old = policy.probs(batch.states, batch.masks)[rows, batch.actions]     # the probabilities the hands were played with
+    for _ in range(epochs):
+        for piece in torch.randperm(n, generator=policy.dice).split(size):
+            probs = policy.probs(batch.states[piece], batch.masks[piece])
+            ratio = probs[torch.arange(len(piece)), batch.actions[piece]] / old[piece]     # 1.0 = unchanged since the hands were played
+            gain = ratio * better[piece]                                       # the plain rule, written with the ratio
+            capped = ratio.clamp(1 - clip, 1 + clip) * better[piece]          # the same, but the ratio counts for at most ±20%
+            spread = -(probs * torch.log(probs + 1e-9)).sum(1)                # entropy: high when undecided, 0 when certain
+            loss = -torch.min(gain, capped).mean() - entropy * spread.mean()
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+    with torch.no_grad():
+        new = policy.probs(batch.states, batch.masks)[rows, batch.actions]
+    return float((new / old - 1).abs().mean())
+
+
 def train(policy: Policy, iterations: int = 30, hands: int = 2000, lr: float = 1e-3, seed: int = 1, opponents=fast_pros, say=print,
-          critic: Critic | None = None, warmup: int = 5, workers: int = 0) -> list[float]:
-    """collect -> reinforce, `iterations` times. Returns the bb/100 of each batch as it was played (the training curve).
+          critic: Critic | None = None, warmup: int = 5, workers: int = 0, rule=reinforce) -> list[float]:
+    """collect -> rule (reinforce or ppo), `iterations` times. Returns the bb/100 of each batch as it was played (the training curve).
     With a critic: it first watches `warmup` batches without the policy changing, then judges every batch before learning from it.
     workers: how many processes play the hands (0 = this one)."""
     if workers:
         collector = Collector(opponents, seed=seed, workers=workers)
         try:
-            return _train(policy, lambda: collector.collect(policy, hands), iterations, lr, say, critic, warmup)
+            return _train(policy, lambda: collector.collect(policy, hands), iterations, lr, say, critic, warmup, rule)
         finally:
             collector.close()
     env = Table(opponents, seed=seed)
-    return _train(policy, lambda: collect(policy, env, hands), iterations, lr, say, critic, warmup)
+    return _train(policy, lambda: collect(policy, env, hands), iterations, lr, say, critic, warmup, rule)
 
 
-def _train(policy, play, iterations, lr, say, critic, warmup) -> list[float]:
+def _train(policy, play, iterations, lr, say, critic, warmup, rule) -> list[float]:
     optimizer = torch.optim.Adam([w for w in policy.net.parameters() if w.requires_grad], lr=lr)
     curve = []
     for _ in range(warmup if critic else 0):
         critic.fit(play(), steps=150)
     for it in range(1, iterations + 1):
         batch = play()
-        reinforce(policy, batch, optimizer, critic)
+        rule(policy, batch, optimizer, critic)
         if critic:
             critic.fit(batch)                # after judging: the critic never grades hands it has already studied
         curve.append(100 * float(batch.rewards.mean()))
@@ -308,9 +412,13 @@ def main() -> None:
         before = evaluate(policy, exam, seed=99, opponents=fast_pros, workers=workers)
         print(f"start ({start}): {before[0]:+.0f} ±{before[1]:.0f} bb/100 against Pro AIs")
         began = time.time()
-        train(policy, hands=hands, lr=lr, critic=Critic() if "critic" in sys.argv[3:] else None, workers=workers)
+        train(policy, hands=hands, lr=lr, critic=Critic() if "critic" in sys.argv[3:] else None, workers=workers,
+              rule=ppo if "ppo" in sys.argv[3:] else reinforce)
         after = evaluate(policy, exam, seed=99, opponents=fast_pros, workers=workers)
         print(f"after 30 batches of {hands:,} hands ({time.time() - began:.0f} s): {after[0]:+.0f} ±{after[1]:.0f} bb/100 (same test tables as the start)")
+        if big:
+            name = start + ("-ppo" if "ppo" in sys.argv[3:] else "")
+            print(f"saved {policy.save(name)}; seat it in the arenas as rl:{name}")
         return
     for name, policy in (("fresh network (random weights)", Policy.fresh()), ("copy of the Pro AI", Policy.from_pro())):
         won, se = evaluate(policy)

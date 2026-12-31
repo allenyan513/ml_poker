@@ -1,12 +1,14 @@
 """Reinforcement learning, step by step (holdem/deep/rl.py)."""
 
+import random
+
 import pytest
 
 torch = pytest.importorskip("torch")
 
 from holdem.bots import RandomBot  # noqa: E402
 from holdem.clone import OUTPUTS  # noqa: E402
-from holdem.deep.rl import Batch, Collector, Critic, Policy, collect, evaluate, reinforce, train  # noqa: E402
+from holdem.deep.rl import Batch, Collector, Critic, Policy, RLBot, collect, evaluate, ppo, reinforce, train  # noqa: E402
 from holdem.env import Table  # noqa: E402
 
 
@@ -21,7 +23,7 @@ def test_a_policy_only_ever_picks_legal_actions():
         done = False
         while not done:
             p = policy.probs(torch.tensor([state], dtype=torch.float32), torch.tensor([mask]))[0]
-            assert float(p.sum()) == pytest.approx(1, abs=1e-5)
+            assert float(p.detach().sum()) == pytest.approx(1, abs=1e-5)
             assert all(float(p[c]) == 0 for c in range(OUTPUTS) if not mask[c])
             cell = policy.act(state, mask)
             assert mask[cell]
@@ -99,3 +101,31 @@ def test_collecting_on_several_cores_gives_one_well_formed_batch():
     assert sorted(set(batch.hand.tolist())) == list(range(42)) and torch.equal(batch.returns, batch.rewards[batch.hand])
     assert bool(batch.masks[torch.arange(n), batch.actions].all())
     assert not torch.equal(batch.rewards, again.rewards)              # the workers go on to new hands, they do not replay
+
+
+def test_ppo_moves_toward_rewarded_actions_but_not_far_from_how_the_hands_were_played():
+    policy = Policy.fresh(seed=1)
+    batch = collect(policy, Table(randoms, seed=1), hands=300)
+    rows = torch.arange(len(batch.actions))
+    old = policy.probs(batch.states, batch.masks)[rows, batch.actions].detach()
+    moved = ppo(policy, batch, torch.optim.Adam(policy.net.parameters(), lr=1e-3), epochs=4, size=128)
+    new = policy.probs(batch.states, batch.masks)[rows, batch.actions].detach()
+    won = batch.returns > batch.returns.mean()
+    assert float((new / old)[won].mean()) > float((new / old)[~won].mean())     # winners' actions gained on losers'
+    assert 0 < moved < 0.5                                                       # many updates, still close to the old policy
+
+
+def test_a_saved_policy_plays_at_a_real_table(tmp_path, monkeypatch):
+    from holdem import ring
+    from holdem.deep import rl
+    monkeypatch.setattr(rl, "models_dir", lambda: tmp_path)
+    policy = Policy.fresh(seed=1)
+    assert policy.save("try").name == "rl-try.pt"
+    again = Policy.load("try")
+    state, mask = Table(randoms, seed=1).reset()
+    x, m = torch.tensor([state], dtype=torch.float32), torch.tensor([mask])
+    assert torch.allclose(policy.probs(x, m), again.probs(x, m))
+    RLBot._loaded.clear()
+    won = ring.deal([RLBot.load("try", seed=1)] + [randoms(random.Random(i)) for i in range(3)], random.Random(1))
+    assert sum(won) == pytest.approx(0, abs=1e-9)
+    RLBot._loaded.clear()
