@@ -36,7 +36,7 @@ from .pushfold import PUBLIC_RANGE, PUBLIC_SHARE, PushFold, grid, parse_range, s
 
 GAMES = {"kuhn": Kuhn, "leduc": Leduc, "pushfold": PushFold}
 ALGOS = {"cfr": "CFR", "mccfr": "sampled CFR", "deep": "Deep CFR"}
-TRAINED_ELSEWHERE = {"deep": "pnpm poker:deep"}  # shown and played here only; training needs PyTorch and lives in holdem/deep/
+TRAINED_ELSEWHERE = {"deep": "pnpm poker:deep"}  # shown and played here only; training needs PyTorch and lives in holdem/deepcfr/
 RULES = {
     "kuhn": "Rules: 3 cards J < Q < K, one dealt to each player. Each antes 1; one betting round, every bet is 1.\n"
             "       Showdown with no bet wins 1; showdown after a called bet wins 2; a player who folds loses 1.",

@@ -35,7 +35,7 @@ from dataclasses import asdict
 
 from .cards import code, describe, pretty
 from .cli import AI, DEAL_NAMES, STREET_NAMES, Table, _make_bot
-from .clone import CloneBot
+from .clone.bot import CloneBot
 from .game import Action, Game, IllegalAction
 from .odds import hint as make_hint
 
@@ -235,7 +235,7 @@ class Session:
         if len(view.names) != 2:
             return {"mix": None, "why": "table"}       # the blueprint only trained heads-up
         if self._advisor is None:
-            from .agent import BlueprintBot  # read the blueprint file only when it is needed
+            from .blueprint.bot import BlueprintBot  # read the blueprint file only when it is needed
             self._advisor = BlueprintBot.load()
         bot = self._advisor
         node = bot.locate(view)                         # map this hand's public actions onto the blueprint's betting tree

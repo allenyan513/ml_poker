@@ -84,7 +84,7 @@ that every local file the page refers to is in `dist/`).
 ```
 Browser                                  Python (in Pyodide, same code as the command line)
 main.js ── JSON string ──▶ holdem/webapi.py: Session ──▶ game.py (engine)
-   ▲                           │                     ├─▶ bots.py / agent.py (a bot only gets its own View)
+   ▲                           │                     ├─▶ bots.py / blueprint/bot.py / clone/bot.py (a bot only gets its own View)
    └──── JSON string ──────────┘                     └─▶ odds.py (hints, only gets your View)
 ```
 
@@ -179,7 +179,7 @@ pause left sleeping from an old game wakes up, sees the number no longer matches
 5. **A drawn style or character does not leak early**: until the game is over, the seat's `key` in replies is `?`, its `style` is empty, and none of the style or character names can be found in any text. Only the heads-up Blueprint AI, which is not drawn, is named from the start.
 6. **No PyTorch, no numpy**: a subprocess test plays a default game through `Session` and checks that neither was imported.
 
-`game.py` `odds.py` `bots.py` `agent.py` `cli.py` were not changed by a single line; `webapi.py` borrows a few ready-made
+`game.py` `odds.py` `bots.py` `blueprint/bot.py` `cli.py` were not changed by a single line; `webapi.py` borrows a few ready-made
 things from `cli.py` (`_make_bot`, the action wording `Table.action_text`, and `Table.pot_size`, which sizes a bet as a
 fraction of the pot), so both sides say the same words and compute the same numbers.
 

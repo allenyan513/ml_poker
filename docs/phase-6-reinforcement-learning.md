@@ -7,21 +7,21 @@ reinforcement learning. The Pro AI (phase 5) is the baseline in three ways: the 
 in the ring arena), the starting weights, and the first training opponents. Built in small steps; each step below is one.
 
 ```
-uv run python -m holdem.env                    # step 1: a learner picking random legal actions, against Pro AIs
-uv run --group ml python -m holdem.deep.rl     # step 2: a fresh network and a copy of the Pro AI, same test
-uv run --group ml python -m holdem.deep.rl collect        # step 3: what one batch of experience looks like
-uv run --group ml python -m holdem.deep.rl learn fresh    # step 4: a blank network learning against Pro AIs (6 minutes)
-uv run --group ml python -m holdem.deep.rl learn pro      # step 4: the same rule starting from the Pro AI
-uv run --group ml python -m holdem.deep.rl critic         # step 5: what the critic learns and how much luck it removes
-uv run --group ml python -m holdem.deep.rl learn fresh critic     # step 5: step 4's runs with the critic
-uv run --group ml python -m holdem.deep.rl learn pro big          # step 6: 40,000 hands per batch on every core (4 minutes)
-uv run --group ml python -m holdem.deep.rl learn pro big ppo      # step 7: the same with PPO; saves data/models/rl-pro-ppo.pt
+uv run python -m holdem.rl.env                    # step 1: a learner picking random legal actions, against Pro AIs
+uv run --group ml python -m holdem.rl.train     # step 2: a fresh network and a copy of the Pro AI, same test
+uv run --group ml python -m holdem.rl.train collect        # step 3: what one batch of experience looks like
+uv run --group ml python -m holdem.rl.train learn fresh    # step 4: a blank network learning against Pro AIs (6 minutes)
+uv run --group ml python -m holdem.rl.train learn pro      # step 4: the same rule starting from the Pro AI
+uv run --group ml python -m holdem.rl.train critic         # step 5: what the critic learns and how much luck it removes
+uv run --group ml python -m holdem.rl.train learn fresh critic     # step 5: step 4's runs with the critic
+uv run --group ml python -m holdem.rl.train learn pro big          # step 6: 40,000 hands per batch on every core (4 minutes)
+uv run --group ml python -m holdem.rl.train learn pro big ppo      # step 7: the same with PPO; saves data/models/rl/pro-ppo.pt
 uv run --group ml ring --table "rl:pro-ppo,clone*5"               # step 7: seat the saved policy in the ring arena
-uv run --group ml python -m holdem.deep.rl models                 # step 9: every saved policy with its record
-uv run --group ml python -m holdem.deep.rl learn v1 big ppo vs=pro,pro,t,l,c   # step 9: go on from a saved model
+uv run --group ml python -m holdem.rl.train models                 # step 9: every saved policy with its record
+uv run --group ml python -m holdem.rl.train learn v1 big ppo vs=pro,pro,t,l,c   # step 9: go on from a saved model
 ```
 
-## Step 1: the table as an environment (`env.py`)
+## Step 1: the table as an environment (`rl/env.py`)
 
 ```
 state, mask = env.reset()                     deal a hand, play the opponents up to the learner's first decision
@@ -36,7 +36,7 @@ state, mask, reward, done = env.step(cell)    play the learner's action, then th
 
 A learner that picks any legal action loses 343 bb/100 to a table of Pro AIs (2,000 hands). That is the floor.
 
-## Step 2: the policy (`deep/rl.py`)
+## Step 2: the policy (`rl/train.py`)
 
 A policy looks at a state and picks an action. Here: the Pro AI's network (`HoldemNet`), scores of illegal cells pushed
 down, softmax, and the action drawn from those probabilities (drawn, not the likeliest: poker needs mixing, and
@@ -272,13 +272,13 @@ experiment (train a fresh learner against it) is the way to look for them.
 ## Step 9: named models, and looking for v1's holes
 
 **Models have names and a record.** `Policy.save(name, record)` writes the record into the file (parent, training
-opponents, batches, rule, date, the four exam numbers) and refuses a name that exists; `python -m holdem.deep.rl
+opponents, batches, rule, date, the four exam numbers) and refuses a name that exists; `python -m holdem.rl.train
 models` lists them, the numbered line first. The best policy of step 8 (`rl:pro-mixed`) is now **`rl:v1`**, same
 weights. Training can start from any saved model and against any seats, written as text:
 
 ```
-python -m holdem.deep.rl learn v1 big ppo vs=pro,pro,t,l,c        # saved as the next version (v2)
-python -m holdem.deep.rl learn fresh big ppo vs=rl:v1 name=probe   # every opponent a copy of v1
+python -m holdem.rl.train learn v1 big ppo vs=pro,pro,t,l,c        # saved as the next version (v2)
+python -m holdem.rl.train learn fresh big ppo vs=rl:v1 name=probe   # every opponent a copy of v1
 ```
 
 `Seats("pro,pro,t,l,c")` draws each seat on its own from the list (`pro`, `t`, `l`, `c`, `rl:<name>`).

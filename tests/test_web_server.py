@@ -17,7 +17,7 @@ def load_server():
 
 def test_package_zip_has_code_and_data():
     names = set(zipfile.ZipFile(io.BytesIO(load_server().package_zip())).namelist())
-    for needed in ("holdem/webapi.py", "holdem/game.py", "holdem/agent.py", "holdem/toy/mccfr.py",
+    for needed in ("holdem/webapi.py", "holdem/game.py", "holdem/blueprint/bot.py", "holdem/clone/bot.py", "holdem/toy/mccfr.py",
                    "holdem/data/blueprint.json.gz", "holdem/data/strength_cuts.json",
                    "holdem/data/preflop_equity.json"):
         assert needed in names, needed

@@ -4,7 +4,7 @@ import io
 
 import pytest
 
-from holdem.agent import BlueprintBot
+from holdem.blueprint.bot import BlueprintBot
 from holdem.arena import label, main, make_bot, match, play, verdict
 from holdem.bots import Bot, RandomBot
 from holdem.cards import cards

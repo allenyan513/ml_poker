@@ -15,10 +15,10 @@ Goal: a heads-up hold'em AI that does not rely on hand strength buckets, plugs i
 | 5 | The real training run on the scaled-down hold'em (cards no longer bucketed) | The training curve is steady; the model can be saved and loaded | Done |
 | 6 | Back to the table, playing the rule-based bots and the tabular AI for real | Clearly beats the three rule-based bots; reports the result against the tabular AI | Done (clearly beats all three; loses 14 bb/100 to the tabular AI) |
 
-All code that needs PyTorch is under `src/holdem/deep/`, and the dependency is in a separate group (`uv run --group ml ...`; `pnpm poker:net` already includes it).
+All code that needs PyTorch is in the training directories (`src/holdem/nets/` and `src/holdem/deepcfr/` for this phase; it was `src/holdem/deep/` until the code was regrouped by training method on 2026-12-31), and the dependency is in a separate group (`uv run --group ml ...`; `pnpm poker:net` already includes it).
 The game, the rule-based bots and the tabular AI still use only the standard library, and tests guard this.
 
-## Step 1: the first neural network: look at cards, guess hand strength (`deep/strength.py`)
+## Step 1: the first neural network: look at cards, guess hand strength (`nets/strength.py`)
 
 ```bash
 pnpm poker:net --train                       # train the cards network: 24 passes over the data, about 2 minutes
@@ -67,7 +67,7 @@ So the flop and turn test error being stuck around 1.7 is not the network's faul
 
 **Speed**: `cards` takes about 33 microseconds per hand; computing hand strength exactly once takes 1-3 milliseconds.
 
-## Step 2: minimal Deep CFR (`deep/cfr.py`)
+## Step 2: minimal Deep CFR (`deepcfr/cfr.py`)
 
 ```bash
 pnpm poker:deep kuhn --train                 # 300 iterations, about 1 minute
@@ -139,7 +139,7 @@ Three things that measurably helped in experiments (Leduc, 300 iterations):
 Both roads buy only about a 30% improvement for two or three times the time, and are still about double the tabular version's 0.05.
 On small games it is not worth chasing further; on hold'em (step 5), where there are too many infosets for a table, the balance tips the other way.
 
-## Step 3: the network looks at the two cards directly and learns "push/fold" (`deep/pushfold.py`)
+## Step 3: the network looks at the two cards directly and learns "push/fold" (`deepcfr/pushfold.py`)
 
 ```bash
 pnpm poker:deep pushfold --train               # cards network, 10 bb each, 30 iterations, about 1 minute
@@ -190,12 +190,12 @@ When the strategy ignores suits, it reads exactly the same as the Phase 3 exploi
 **Still missing**: with few samples (3 iterations, 30K traversals) the network scores 0.07, worse than the 169-class table's 0.02; that is too few iterations and has nothing to do with the network.
 In this game each player makes only one decision; real hold'em has four streets, which is the business of steps 4 and 5.
 
-## Step 4: handing hold'em infosets to the network, measuring speed (`deep/hunl.py`)
+## Step 4: handing hold'em infosets to the network, measuring speed (`deepcfr/game.py`, `nets/reader.py`)
 
 ```bash
 pnpm poker:deep holdem                                    # how an infoset becomes a row of numbers; how big the network is
 pnpm poker:deep holdem --spot "As Kd" "7h 6h 2c" pc/xp    # look at another infoset
-pnpm poker:deep holdem --reader                           # teach it to read cards first (about 20 seconds), saved to data/models/reader.pt
+pnpm poker:deep holdem --reader                           # teach it to read cards first (about 20 seconds), saved to data/models/nets/reader.pt
 pnpm poker:deep holdem --speed                            # how long sampling, asking the network and training each take
 pnpm poker:deep holdem --try 30                           # small trial training of 30 iterations (about 2 minutes), then play against random and against the tabular AI
 pnpm poker:deep holdem --try 30 --scratch                 # comparison: no pre-trained card reader, learn everything from scratch
@@ -277,7 +277,7 @@ Against the random opponent every strategy wins 2-4 bb per hand; that column is 
 the sample memory stores 95 numbers per sample (about 380 MB for 1M samples), and before the real training run the card part could be replaced by the 128 precomputed numbers to save time;
 saving and loading models is not done yet.
 
-## Step 5: the real training run (`deep/train.py`)
+## Step 5: the real training run (`deepcfr/train.py`)
 
 ```bash
 pnpm poker:deep train              # see how far it has got: training table, curve, exploiter result, preflop strategy
@@ -290,7 +290,7 @@ The deal pool and the pre-trained card reader must exist first (`pnpm poker:buck
 The default scheme is still `p/3`, and `--sizes hp --cap 3` switches scheme; each scheme's files go in their own directory.
 
 The algorithm has nothing new: `DeepCFR` from step 2 (asked in batches), the encoder and network from step 4 (the card-reading half trained first and frozen).
-What this step adds is the three things needed to "train for a long time", all under `data/models/<scheme>-deep/` (not in version control):
+What this step adds is the three things needed to "train for a long time", all under `data/models/deepcfr/<scheme>-deep/` (not in version control):
 
 | File | What it is |
 |---|---|
@@ -376,17 +376,17 @@ and most of the time goes into passing the cards through the frozen card reader 
 **Loading it for use** (this is what step 6 relies on to get back to the table):
 
 ```python
-from holdem.deep.train import load_policy, spot
+from holdem.deepcfr.train import load_policy, spot
 
 meta, player = load_policy(path)          # the description (scheme, how long it trained...) and a strategy ready to sit at the table
 spot(player, "AsKd7h6h2c:pc/xp")          # the probability of each action at this infoset
 ```
 
-Evidence that it is right (`tests/test_deep_train.py`): train 2 iterations, save, load and train 2 more, and every number in the sample memories and the networks is the same as training 4 iterations in one go
+Evidence that it is right (`tests/test_deepcfr_train.py`): train 2 iterations, save, load and train 2 more, and every number in the sample memories and the networks is the same as training 4 iterations in one go
 (both walks, one at a time and in batches, are tested); a loaded model gives the same answers as the network during training; resuming goes by the settings saved last time;
 when the opponent folds at every chance, the exploiter learns to bet every hand.
 
-## Step 6: back to the table (`deep/agent.py`)
+## Step 6: back to the table (`deepcfr/bot.py`)
 
 ```bash
 pnpm poker:deep arena                          # network vs the three rule-based bots and the tabular AI, 20K deals × 2 each (about a minute and a half)
@@ -430,12 +430,12 @@ class NetBot(TreeBot):
 | How long one action takes | 2 microseconds preflop, about 900 microseconds after the flop (computing hand strength) | About 50 microseconds everywhere |
 | When it has no answer | The infoset is not in the table (about 0% against the rule-based bots) | Never: it has an answer for any cards |
 | Leaving the betting tree | Less than 0.1% against the rule-based bots, 2%-4% against the random one | The same |
-| File shipped with the code | `data/blueprint.json.gz`, 111 KB | `data/policy.pt`, 393 KB |
+| File shipped with the code | `data/blueprint.json.gz`, 111 KB | `data/deepcfr.pt`, 393 KB |
 
-**The rule of not depending on PyTorch still holds**: `arena.py` and `cli.py` load `holdem.deep.agent` only when the network is really used,
+**The rule of not depending on PyTorch still holds**: `arena.py` and `cli.py` load `holdem.deepcfr.bot` only when the network is really used,
 and without PyTorch installed everything else works as usual (`poker --bots n` tells you how to run it). The test that "the other modules do not load torch" was not changed.
 
-Evidence that it is right (`tests/test_deep_agent.py`): walk 200 random hands in the training game and replay the same hands on the real engine, and at every infoset the name the bot builds
+Evidence that it is right (`tests/test_deepcfr_bot.py`): walk 200 random hands in the training game and replay the same hands on the real engine, and at every infoset the name the bot builds
 is exactly the same as in training (what the network sees at the table is what it saw in training); the actions the network gives become legal chip amounts; the network is not asked when play leaves the betting tree;
 swapping the opponent's hole cards and the undealt cards does not change the decision; the model shipped with the code plays 150 hands against the rule-based bots with no engine error and chips conserved; over 1500 deals against the random opponent it clearly wins.
 

@@ -4,11 +4,11 @@ The AIs of phases 3 and 4 only know the two raise sizes of their betting tree (p
 This phase goes the other way: **learn from hands real people played**, to get opponents with human habits, at a six-player table.
 The goal here is character, not strength.
 
-## Step 1: a clone of the professionals (`phh.py`, `deep/clone.py`)
+## Step 1: a clone of the professionals (`clone/phh.py`, `clone/train.py`)
 
 ```bash
 git clone --depth 1 https://github.com/uoftcprg/phh-dataset data/phh/phh-dataset   # 10,000 public hands, 43 MB, not in git
-uv run python -m holdem.phh        # replay them on our engine and check the final stacks
+uv run python -m holdem.clone.phh        # replay them on our engine and check the final stacks
 pnpm poker:clone --train           # train a clone of the professionals (about 5 seconds); --who pluribus or --who MrBlue for others
 pnpm poker:clone --style           # style numbers: the real players next to six clones playing each other
 pnpm poker:clone --export          # write the trained clone as src/holdem/data/clone.json.gz (the file the game ships)
@@ -45,7 +45,7 @@ Three choices worth knowing:
 - **Raise sizes are classes, not a tree.** A raise is "call, then add a fraction of the pot"; the fraction falls into one of 8 classes (below 0.3 pot ... above 2.5 pot) or all-in,
   and at play time the chips are drawn inside the class. Any size can come out, and no betting tree limits the number of raises.
 - **The card reader is borrowed.** 68,000 decisions are far too few to learn to read seven cards, so the card half of the network is the one pre-trained in phase 4 step 4
-  (`data/models/reader.pt`), frozen. The rest of the input is 34 numbers computed from the View (street, position, pot, cost to call, stacks, raises and callers so far, who raised last).
+  (`data/models/nets/reader.pt`), frozen. The rest of the input is 34 numbers computed from the View (street, position, pot, cost to call, stacks, raises and callers so far, who raised last).
 
 **Results** (professionals pooled, 15 passes over the data, 5 seconds; every 10th hand held out):
 
@@ -80,24 +80,24 @@ Heads-up in the arena (a table size it never saw), over 10,000 hands each, in bb
 - The sizes inside a class are drawn evenly, so it does not prefer the round amounts people like; the typical bet after the flop is a little too big (0.58 against 0.50 pot).
 - Imitation has no notion of winning. Off the paths the professionals walked (a very odd bet from you, short stacks) it has seen few examples and may play nonsense.
 
-## Step 2: the clone on the web table, without PyTorch (`clone.py`)
+## Step 2: the clone on the web table, without PyTorch (`clone/bot.py`)
 
 The web page runs our Python in the browser, where PyTorch does not exist. Training still needs it; playing does not have to:
 
 ```
-trained network (PyTorch, data/models/clone-pros.pt)
+trained network (PyTorch, data/models/clone/pros.pt)
       |  clone --export: write every weight as a plain number
       v
 src/holdem/data/clone.json.gz (337 KB, committed)
-      |  holdem/clone.py: look up 7 card vectors, then 6 layers of "multiply, add, keep what is positive"
+      |  holdem/clone/bot.py: look up 7 card vectors, then 6 layers of "multiply, add, keep what is positive"
       v
 the same probabilities, in plain Python: command line, arena and browser
 ```
 
 A network is only arithmetic: about 90,000 multiplications for one decision here. PyTorch does that fast and can also work out
 how to change the weights (training); for a single decision of a small network plain Python is enough.
-`holdem/clone.py` holds everything used at the table (what a `View` becomes, the arithmetic, turning the output back into chips)
-and `deep/clone.py` imports it for training, so the network is shown the same inputs in both places.
+`holdem/clone/bot.py` holds everything used at the table (what a `View` becomes, the arithmetic, turning the output back into chips)
+and `clone/train.py` imports it for training, so the network is shown the same inputs in both places.
 
 - **Same answers**: over 597 decisions the largest difference to PyTorch in any probability is 0.00001 (the file keeps 6 digits); a test compares the two.
 - **Speed**: 0.9 ms per decision on the command line (not timed inside the browser; the table shows no delay).
