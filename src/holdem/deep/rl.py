@@ -40,6 +40,7 @@ import copy
 import math
 import multiprocessing
 import os
+import re
 import random
 import sys
 import time
@@ -60,6 +61,8 @@ from .strength import default_dir as models_dir
 class Policy:
     """A network that plays: probs(states, masks) for a batch of decisions, act(state, mask) for one at the table."""
 
+    record: dict = {}                    # how a saved policy was made (see save); empty for one never saved
+
     def __init__(self, net: nn.Module, seed: int | None = None):
         self.net = net
         self.dice = torch.Generator().manual_seed(seed if seed is not None else random.randrange(2 ** 31))
@@ -78,12 +81,17 @@ class Policy:
             raise FileNotFoundError(f"No model file: {path}. Train it first (5 seconds): pnpm poker:clone --train")
         return cls(copy.deepcopy(load(path)[1]), seed)
 
-    def save(self, name: str, folder: Path | None = None) -> Path:
-        """Write the network to data/models/rl-<name>.pt (self-contained)."""
+    def save(self, name: str, record: dict | None = None, overwrite: bool = False, folder: Path | None = None) -> Path:
+        """Write the network to data/models/rl-<name>.pt (self-contained), with its record: where it came from, what it
+        trained against, how it scored. A name is used once: saving over a model needs overwrite=True."""
         path = (folder or models_dir()) / f"rl-{name}.pt"
+        if path.exists() and not overwrite:
+            raise FileExistsError(f"{path} exists already. Pick another name; a trained model is not overwritten silently.")
         path.parent.mkdir(parents=True, exist_ok=True)
         net = self.net
-        torch.save({"width": net.seen[0].out_features, "dim": net.cards.card.embedding_dim, "state": net.state_dict()}, path)
+        self.record = dict(record or self.record)
+        torch.save({"width": net.seen[0].out_features, "dim": net.cards.card.embedding_dim, "state": net.state_dict(),
+                    "record": self.record}, path)
         return path
 
     @classmethod
@@ -94,7 +102,9 @@ class Policy:
         saved = torch.load(path, weights_only=True)
         net = HoldemNet(OUTPUTS, NUMBERS, saved["width"], saved["dim"])
         net.load_state_dict(saved["state"])
-        return cls(net.eval(), seed)
+        policy = cls(net.eval(), seed)
+        policy.record = saved.get("record", {})
+        return policy
 
     def probs(self, states: torch.Tensor, masks: torch.Tensor) -> torch.Tensor:
         """One row of action probabilities per state. Illegal cells get 0. Gradients flow, so this is what learns later."""
@@ -134,6 +144,34 @@ def fast_pros(rng: random.Random):
     return CloneBot.load("pros", rng.random())
 
 
+def models(folder: Path | None = None) -> dict:
+    """Every saved policy: {name: record}, the numbered line (v1, v2 ...) first and in order."""
+    found = {}
+    for path in (folder or models_dir()).glob("rl-*.pt"):
+        found[path.stem[3:]] = torch.load(path, weights_only=True).get("record", {})
+    numbered = lambda name: (0, int(name[1:])) if re.fullmatch(r"v\d+", name) else (1, 0)
+    return dict(sorted(found.items(), key=lambda kv: (numbered(kv[0]), kv[0])))
+
+
+def next_version(folder: Path | None = None) -> str:
+    """The next free name of the numbered line: v1, v2 ..."""
+    taken = [int(name[1:]) for name in models(folder) if re.fullmatch(r"v\d+", name)]
+    return f"v{max(taken, default=0) + 1}"
+
+
+def show_models(say=print, folder: Path | None = None) -> None:
+    for name, record in models(folder).items():
+        if not record:
+            say(f"{name:14s} (no record: saved before models carried one)")
+            continue
+        say(f"{name:14s} from {record.get('parent', '?'):10s} against {record.get('opponents', '?'):16s} "
+            f"{record.get('batches', '?')} x {record.get('hands', '?'):,} hands, {record.get('rule', '?')}, {record.get('date', '?')}")
+        if record.get("exam"):
+            say(" " * 15 + "  ".join(f"{k}: {won:+.0f} ±{se:.0f}" for k, (won, se) in record["exam"].items()))
+        if record.get("note"):
+            say(" " * 15 + record["note"])
+
+
 def tights(rng: random.Random):
     return Bot("t", seed=rng.random())
 
@@ -151,6 +189,25 @@ def mixed(rng: random.Random):
     tables of every make-up: all professionals, all callers, and everything between."""
     return rng.choice((fast_pros, fast_pros, tights, looses, passives))(rng)
 
+
+class Seats:
+    """Who sits in the opponents' seats, written as text so it can go into a model's record and to worker processes:
+    Seats("pro,pro,t,l,c") draws each seat on its own from that list (the same as `mixed`); Seats("rl:v1") seats copies
+    of a saved policy. Kinds: pro, t, l, c, rl:<name>."""
+
+    def __init__(self, spec: str):
+        self.spec, self.kinds = spec, tuple(spec.split(","))
+        for kind in self.kinds:
+            if kind not in MAKERS and not kind.startswith("rl:"):
+                raise ValueError(f"Unknown opponent {kind!r}: use pro, t, l, c or rl:<name>.")
+
+    def __call__(self, rng: random.Random):
+        kind = rng.choice(self.kinds)
+        return RLBot.load(kind[3:], rng.random()) if kind.startswith("rl:") else MAKERS[kind](rng)
+
+
+MAKERS = {"pro": fast_pros, "t": tights, "l": looses, "c": passives}
+MIXED = "pro,pro,t,l,c"
 
 EXAM = (("Pro AIs", fast_pros), ("Tight bots", tights), ("Loose bots", looses), ("Passive bots", passives))
 
@@ -396,30 +453,48 @@ def _card(c: int) -> str:
     return code(c)
 
 
+def learn(words: list[str]) -> None:
+    """learn START [big] [ppo] [critic] [vs=SEATS] [name=NAME]: START is fresh, pro or a saved model; SEATS as in Seats
+    (default: Pro AIs); with `big` the result is examined at the four tables and saved under NAME (default: the next
+    version number) together with its record."""
+    start = words[0] if words else "fresh"
+    flags = [w for w in words[1:] if "=" not in w]
+    given = dict(w.split("=", 1) for w in words[1:] if "=" in w)
+    big = "big" in flags                                         # twenty times the hands per batch, on every core
+    cores = max(1, (os.cpu_count() or 2) - 1)
+    hands, workers, test = (40_000, cores, 100_000) if big else (2000, 0, 4000)
+    policy = Policy.fresh() if start == "fresh" else Policy.from_pro() if start == "pro" else Policy.load(start, seed=1)
+    lr = 1e-3 if start == "fresh" else 1e-4                      # a trained network is nudged more gently
+    spec = given.get("vs", "pro")
+    opponents, rule = Seats(spec), ppo if "ppo" in flags else reinforce
+    name = given.get("name") or next_version()
+    if big and name in models():
+        raise SystemExit(f"rl-{name} exists already; pick another name=")
+    before = evaluate(policy, test, seed=99, opponents=opponents, workers=workers)
+    print(f"start ({start}): {before[0]:+.0f} ±{before[1]:.0f} bb/100 against {spec}")
+    began = time.time()
+    train(policy, hands=hands, lr=lr, critic=Critic() if "critic" in flags else None, workers=workers, rule=rule, opponents=opponents)
+    after = evaluate(policy, test, seed=99, opponents=opponents, workers=workers)
+    print(f"after 30 batches of {hands:,} hands ({time.time() - began:.0f} s): {after[0]:+.0f} ±{after[1]:.0f} bb/100 (same test tables as the start)")
+    if big:
+        result = exam(policy)
+        show_exam(print, "exam", result)
+        record = {"parent": start, "opponents": spec, "rule": rule.__name__, "batches": 30, "hands": hands, "lr": lr,
+                  "date": time.strftime("%Y-%m-%d"), "against": [round(v, 1) for v in after],
+                  "exam": {k: [round(v, 1) for v in pair] for k, pair in result.items()}}
+        print(f"saved {policy.save(name, record)}; seat it in the arenas as rl:{name}")
+
+
 def main() -> None:
     torch.set_num_threads(1)
     if sys.argv[1:] == ["critic"]:
         return show_critic()
     if sys.argv[1:] == ["collect"]:
         return show_batch()
+    if sys.argv[1:] == ["models"]:
+        return show_models()
     if sys.argv[1:2] == ["learn"]:
-        start = sys.argv[2] if len(sys.argv) > 2 else "fresh"
-        big = "big" in sys.argv[3:]                                  # twenty times the hands per batch, on every core
-        cores = max(1, (os.cpu_count() or 2) - 1)
-        hands, workers, exam = (40_000, cores, 100_000) if big else (2000, 0, 4000)
-        policy = Policy.from_pro() if start == "pro" else Policy.fresh()
-        lr = 1e-4 if start == "pro" else 1e-3                       # a trained network is nudged more gently
-        before = evaluate(policy, exam, seed=99, opponents=fast_pros, workers=workers)
-        print(f"start ({start}): {before[0]:+.0f} ±{before[1]:.0f} bb/100 against Pro AIs")
-        began = time.time()
-        train(policy, hands=hands, lr=lr, critic=Critic() if "critic" in sys.argv[3:] else None, workers=workers,
-              rule=ppo if "ppo" in sys.argv[3:] else reinforce)
-        after = evaluate(policy, exam, seed=99, opponents=fast_pros, workers=workers)
-        print(f"after 30 batches of {hands:,} hands ({time.time() - began:.0f} s): {after[0]:+.0f} ±{after[1]:.0f} bb/100 (same test tables as the start)")
-        if big:
-            name = start + ("-ppo" if "ppo" in sys.argv[3:] else "")
-            print(f"saved {policy.save(name)}; seat it in the arenas as rl:{name}")
-        return
+        return learn(sys.argv[2:])
     for name, policy in (("fresh network (random weights)", Policy.fresh()), ("copy of the Pro AI", Policy.from_pro())):
         won, se = evaluate(policy)
         print(f"{name:32s} {won:+7.0f} ±{se:.0f} bb/100 against Pro AIs, tables of 2 to 9")

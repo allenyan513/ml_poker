@@ -83,10 +83,11 @@ while not game.hand_over:
 
 ## What's next
 
-- [#1](https://github.com/allenyan513/ml_poker/issues/1) Find out why the network AI is easy to exploit
-- [#2](https://github.com/allenyan513/ml_poker/issues/2) Bring the network AI to the web version
-- [#3](https://github.com/allenyan513/ml_poker/issues/3) Real-time search
-- [#4](https://github.com/allenyan513/ml_poker/issues/4) Train what we have to be stronger (multi-core, longer, finer bet sizes)
+- [#23](https://github.com/allenyan513/ml_poker/issues/23) Reinforcement learning: one network for tables of 2 to 9 players (the main line)
+- [#19](https://github.com/allenyan513/ml_poker/issues/19) Web: a hint that beginners can read
+- [#18](https://github.com/allenyan513/ml_poker/issues/18) Web: show the bots' hole cards after a hand, replay it face up
+- [#12](https://github.com/allenyan513/ml_poker/issues/12) Blueprint: the preflop chart is noisy
+- [#24](https://github.com/allenyan513/ml_poker/issues/24) The CFR line, parked: exploitability of the network, real-time search, longer training, more than two players
 
 The long-term goal is a strong six-player AI. Issues and pull requests are welcome.
 
