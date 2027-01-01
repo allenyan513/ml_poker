@@ -477,9 +477,135 @@ The exam at 100 big blinds: +2 / +124 / +249 / +572 (v1: +8 / +128 / +238 / +674
   The inputs already described the stacks well enough. What limits these models is elsewhere (who they train
   against, step 11).
 
+## Step 14: rounds, a pool that grows by itself (and why its first recipe goes downhill)
+
+The direction from here on is the user's: one general model, trained in an environment as varied as the real game
+(2 to 9 players, many kinds of opponents, stacks of any depth), made stronger by nothing but more training time.
+A fixed list of opponents would be outgrown, so the list has to grow with the learner. One round does that:
+
+```text
+   ┌──────────────────────────────────────────────────────────────┐
+   ▼                                                              │
+ ① train the current model at a table drawn from the pool         │
+ ② save it as the next version (v3, v4 ...)  ──▶ joins the pool   │
+ ③ train a probe against the new version     ──▶ joins the pool   │
+ ④ print the round's numbers ─────────────────────────────────────┘
+```
+
+```bash
+uv run --group ml python -m holdem.rl.train rounds v1 3        # about ten minutes per round
+```
+
+- `Seats` understands groups: lists joined by `|`; a seat draws a group first, then a kind from it, so a group keeps
+  its share of the seats however long it gets.
+- `pool()` builds the table from what is saved: the fixed kinds twice (half the seats: Pro AI two in five, tight,
+  loose, passive bot), the numbered versions (a quarter), every probe (a quarter). First round:
+  `pro,pro,t,l,c|pro,pro,t,l,c|rl:v1,rl:v2|rl:probe-v1-a,rl:probe-v1-b`.
+- `round_(start)`: 30 batches of 40,000 hands of PPO at that table with stacks of 10 to 300 big blinds, the exam,
+  100,000 hands alone among copies of its parent, then a probe of the new version, kept as `probe-<version>`.
+
+Three rounds from v1:
+
+| Round | Version | Pro AIs | Tight bots | Loose bots | Passive bots | Worst table | Against its parent | Its probe takes |
+|---|---|---|---|---|---|---|---|---|
+| 0 | v1 | +8 | +128 | +238 | +674 | +8 | | +206 |
+| 1 | v3 | −12 ±10 | −23 ±14 | +178 ±19 | +363 ±21 | −23 | −90 ±7 | −4 ±6 |
+| 2 | v4 | +14 ±12 | −92 ±16 | +119 ±24 | +474 ±26 | −92 | −64 ±11 | +94 ±11 |
+| 3 | v5 | −6 ±14 | −92 ±18 | +72 ±26 | +574 ±29 | −92 | −55 ±14 | +228 ±16 |
+
+All three things the run was meant to show fail: the worst table falls, every version loses to the one before it,
+and the probe's take comes back up. The model got worse round by round.
+
+Why, measured: each version alone against each group of the pool, under training conditions (40,000 hands each,
+stacks 10 to 300):
+
+| | Fixed kinds | Old versions (v1, v2) | Old probes |
+|---|---|---|---|
+| v1 | +115 ±8 | +24 ±6 | −83 ±6 |
+| v3 | +74 ±9 | −9 ±8 | +253 ±11 |
+| v4 | +87 ±10 | −26 ±10 | +555 ±16 |
+| v5 | +70 ±12 | −33 ±11 | +699 ±18 |
+
+- **Training worked exactly as asked.** Averaged over the seats, the reward went from about +43 to about +200 per
+  100 hands. All of it came from the probes.
+- **The probes are the richest players at the table.** A probe knows one trick against one model and is hopeless
+  otherwise (step 9: −827 against tight bots). Once its trick is answered it gives away hundreds of big blinds,
+  so learning to take a little more from the probes pays far better than staying sound against everybody else,
+  and the model gives up 40 against the fixed kinds and 57 against old versions to get it.
+- It is the lesson of step 7 again (reinforcement learning maximizes the reward of the environment it is given),
+  now inside the pool: a quarter of the seats handed to players who can be milked is a quarter of the table
+  paying for bad habits.
+
+So the loop itself is sound and cheap to run; what is wrong is who gets the seats. Not tried yet:
+
+- seat opponents by how the learner does against them (more of those it loses to, few of those it already beats
+  by hundreds), instead of fixed shares;
+- probes that are sound players with one extra trick (started from the target's parent and trained at a mixed
+  table that contains the target) instead of blank networks that know nothing else;
+- judging a round by the worst group rather than the average.
+
+The versions and probes of these rounds (`v3` to `v5`, `probe-v3` to `probe-v5`) stay saved; `pool()` will seat
+them in later rounds.
+
+## Step 15: seats by need (`Needs`)
+
+Step 14's fault was fixed shares: a probe kept its seats after its trick was answered. Now the seats follow the
+results. After every batch the learner's winnings are counted per kind of opponent, and the more it wins from a
+kind, the fewer seats that kind gets in the next batch.
+
+```python
+score[kind]  = bb/100 the learner won in this batch's hands where `kind` sat   # averaged with the batches before
+weight[kind] = max(0.05, 0.5 ** (max(0, score[kind]) / 100))                   # halves per 100 won, never below 5%
+kind = rng.choices(kinds, weights)                                             # how a seat is drawn
+```
+
+- Every bot `Seats` makes carries its `kind`; `collect` notes who sat at each hand (`Batch.seated`).
+- `Needs(kinds)` holds the scores: `see(batch)` updates them, `weights()` turns them into seat weights.
+- `train(..., needs=Needs(seats.kinds))` sends the weights to the workers with every batch. The groups of the
+  spec are ignored then: every kind starts with the same weight.
+- A hand is credited to every kind at the table, so the scores are rough: they cost no extra hands, but a kind
+  sitting next to a generous one looks generous too.
+- `round_` uses it by default (`by_need=False` gives step 14's fixed shares); the final scores go into the
+  model's record and `rounds` prints them.
+
+Three rounds from v1 again (the pool now also holds step 14's v3 to v5 and their probes, so the table is more
+varied than last time; not an identical comparison):
+
+| version | worst exam table | against its parent | its probe takes | fixed kinds | old versions | old probes |
+| ------- | ---------------- | ------------------ | --------------- | ----------- | ------------ | ---------- |
+| v1      | +8               |                    | 206             | +115        | +24          | −83        |
+| v6      | −3               | −58 ±7             | −13             | +94         | +21          | +206       |
+| v7      | +4               | −0 ±9              | +8              | +83         | +22          | +332       |
+| v8      | −7               | +8 ±10             | −45             | +88         | +6           | +391       |
+
+(The last three columns are the measurement of step 14: the version alone against each group, stacks 10 to 300,
+40,000 hands, ±8 to ±12.)
+
+Against what was set before the run:
+
+- **Worst exam table not below −10: met.** −3, +4, −7 where step 14 fell to −92.
+- **Not losing to the parent (−20 or better): met in rounds 2 and 3, not in round 1.** v6 still loses 58 to v1;
+  v7 and v8 are level with their parents.
+- **Fixed kinds not falling: not met**, though by less: +115 to about +88, where step 14 ended at +70. Old
+  versions hold at about +20 until v8 (+6).
+
+So the slide is stopped, but the model does not climb: three rounds leave it about where it was, a little below
+v1 against ordinary players, and no longer open to the overbet (its probes take about nothing, with the floor of
+step 11 in mind). What the scores show:
+
+- The two first probes kept scoring +150 to +250 and so kept a quarter of a full weight or less; seats by need
+  did what it was built for.
+- Every other kind scored between +32 and +115, so their weights hardly differ (0.45 to 0.8). Because a hand is
+  credited to everyone at the table, the scores are pulled together; the rule cannot tell the learner's hardest
+  opponent from an average one.
+- The first round's loss to v1 is not explained by seats. v1 had two seats in fourteen and the learner "won"
+  +67 in hands where v1 sat, yet alone against v1 it loses 58: winning at a table is not beating each player at it.
+
+Not tried: scoring a kind only from hands the learner played against it alone or heads-up after the flop; a
+sharper rule (halving per 50); judging a round by the worst group.
+
 ## Not done yet
 
-Getting both numbers at once: a table where the probes are fewer or the Pro AIs more, several rounds of train, probe,
-add the probe (a pool), and a stronger probe (one that starts from a trained policy instead of a blank network).
-Then luck removal at all-ins, opponent profiles in the state, self-play with past versions. Open design questions
+A sharper score per opponent, sounder probes, and a stronger probe as a ruler (the blank one gives up
+against anything that defends). Then luck removal at all-ins, opponent profiles in the state. Open design questions
 are collected at the end of issue #23.

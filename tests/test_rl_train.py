@@ -10,6 +10,7 @@ from holdem.bots import RandomBot  # noqa: E402
 from holdem.clone.bot import OUTPUTS  # noqa: E402
 from holdem.rl.train import Batch, Collector, Critic, Policy, RLBot, collect, evaluate, ppo, reinforce, train  # noqa: E402
 from holdem.rl.env import Table  # noqa: E402
+from holdem.rl import train as rl  # noqa: E402
 
 
 def randoms(rng):
@@ -208,3 +209,55 @@ def test_training_can_use_stacks_of_any_depth():
     finally:
         patch.undo()
     assert len(curve) == 1 and len(seen) > 30                    # many different stacks, not one
+
+
+def test_groups_of_seats_keep_their_share_however_long_they_are():
+    from holdem.rl import train as rl
+    seats = rl.Seats("t|l,c,c,c")
+    kinds = [rl.random.Random(i).choice(rl.random.Random(i).choice(seats.groups)) for i in range(400)]
+    assert 0.4 < kinds.count("t") / 400 < 0.6                      # one of five kinds, but half the seats
+    assert rl.Seats("t,l").groups == (("t", "l"),)                 # the old spelling is one group
+
+
+def test_a_round_saves_a_version_and_its_probe_and_the_pool_grows(tmp_path, monkeypatch):
+    from holdem.rl import train as rl
+    monkeypatch.setattr(rl, "models_dir", lambda: tmp_path)
+    monkeypatch.setattr(rl, "exam", lambda policy: {"Pro AIs": (1.0, 2.0)})
+    Policy.fresh(seed=1).save("v1")
+    Policy.fresh(seed=2).save("side")                               # not numbered, not a probe: stays out of the pool
+    RLBot._loaded.clear()
+    assert rl.pool() == f"{rl.MIXED}|{rl.MIXED}|rl:v1"
+    result = rl.round_("v1", batches=1, hands=30, test=30, workers=0)
+    assert result["name"] == "v2" and result["table"] == f"{rl.MIXED}|{rl.MIXED}|rl:v1"
+    assert rl.models()["v2"]["parent"] == "v1" and rl.models()["probe-v2"]["probe of"] == "v2"
+    assert rl.pool() == f"{rl.MIXED}|{rl.MIXED}|rl:v1,rl:v2|rl:probe-v2"
+    assert rl.round_("v2", batches=1, hands=30, test=30, workers=0)["name"] == "v3"
+    RLBot._loaded.clear()
+
+
+def test_seats_by_need_give_fewer_seats_to_those_the_learner_wins_from():
+    needs = rl.Needs(("t", "l", "c"))
+    assert needs.weights() == {"t": 1.0, "l": 1.0, "c": 1.0}                   # nothing seen yet: equal seats
+    batch = rl.Batch(*(torch.zeros(0) for _ in range(5)), torch.tensor([2.0, 2.0, -1.0, 9.0]),
+                     [("t", "l"), ("t",), ("l", "l"), ("c",)])
+    needs.see(batch)
+    assert needs.scores == {"t": 200.0, "l": 50.0, "c": 900.0}                 # bb/100 in the hands where that kind sat
+    weights = needs.weights()
+    assert weights["t"] == 0.25 and weights["c"] == 0.05 and 0.7 < weights["l"] < 0.71     # halves per 100 won; never below the floor
+    needs.see(rl.Batch(*(torch.zeros(0) for _ in range(5)), torch.tensor([-3.0]), [("t",)]))
+    assert needs.scores["t"] == -50.0 and needs.weights()["t"] == 1.0          # averaged with the batch before; losing = full weight
+    assert needs.scores["c"] == 900.0                                          # not seated this batch: unchanged
+
+
+def test_a_seats_table_follows_the_weights_and_the_batch_says_who_sat():
+    seats = rl.Seats("t,l|c")
+    seats.weights = {"t": 0.0, "l": 1.0, "c": 3.0}
+    rng = random.Random(1)
+    drawn = [seats(rng).kind for _ in range(400)]
+    assert "t" not in drawn and 250 < drawn.count("c") < 350
+    seats, needs = rl.Seats("l,c"), rl.Needs(("l", "c"))
+    batch = collect(Policy.fresh(seed=2), Table(seats, seed=1), hands=30)
+    assert len(batch.seated) == 30 and all(kind in ("l", "c") for kinds in batch.seated for kind in kinds)
+    rl.train(Policy.fresh(seed=2), iterations=2, hands=30, opponents=seats, say=lambda line: None, needs=needs)
+    assert set(seats.weights) == {"l", "c"}                                  # the table was given weights
+    assert all(score is not None for score in needs.scores.values())
