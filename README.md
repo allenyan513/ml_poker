@@ -53,6 +53,7 @@ Each phase has its own page: the plan, the commands, the numbers, and what was t
 | [4. Deep CFR](docs/phase-4-deep-cfr.md) | A network in place of the table, on raw cards | Done |
 | [5. Human-like opponents](docs/phase-5-human-like-opponents.md) | Cloning professionals, the clone in plain Python, a yardstick for full tables | In progress |
 | [6. Reinforcement learning](docs/phase-6-reinforcement-learning.md) | One network for 2 to 9 players that adapts to its opponents | In progress |
+| [7. Real-time search](docs/phase-7-real-time-search.md) | Solving one part of the game again at the table; a first experiment on Leduc | In progress |
 
 The web table has its own page: [web/README.md](web/README.md).
 
@@ -67,6 +68,7 @@ src/holdem/
   deepcfr/                                        Deep CFR, a network instead of the table (PyTorch)
   clone/                                          imitating professionals' hands -> the Pro AI (bot.py plays without PyTorch)
   rl/                                             reinforcement learning from the Pro AI (PyTorch)
+  search/                                         solving a subgame again on top of a blueprint (Leduc so far)
   nets/                                           the card-reading network the three neural AIs share (PyTorch)
   data/                                           strategies, weights and tables shipped with the code
 web/                                              the static page (Pyodide), local server, build script
