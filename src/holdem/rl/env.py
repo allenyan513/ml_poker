@@ -15,6 +15,7 @@ Standard library only.
 
 from __future__ import annotations
 
+import math
 import random
 
 from ..bots import RandomBot
@@ -26,9 +27,11 @@ HERO = 0                      # the learner's seat; its position changes because
 
 
 class Table:
-    def __init__(self, opponents, sizes=(2, 9), seed: int | None = None):
-        """opponents(rng) -> one bot. sizes: fewest and most players at the table, drawn anew every hand."""
-        self.opponents, self.sizes, self.rng = opponents, sizes, random.Random(seed)
+    def __init__(self, opponents, sizes=(2, 9), seed: int | None = None, stacks: tuple[float, float] | None = None):
+        """opponents(rng) -> one bot. sizes: fewest and most players at the table, drawn anew every hand.
+        stacks: (fewest, most) big blinds a player starts a hand with, drawn anew for every player and every hand;
+        None = everyone has 100, as before."""
+        self.opponents, self.sizes, self.stacks, self.rng = opponents, sizes, stacks, random.Random(seed)
         self.game = self.view = self.bots = None
 
     def reset(self) -> tuple[list[float], list[bool]]:
@@ -37,6 +40,8 @@ class Table:
             n = self.rng.randint(*self.sizes)
             self.bots = [None] + [self.opponents(self.rng) for _ in range(n - 1)]
             self.game = Game([str(i) for i in range(n)], stack=STACK, sb=SB, bb=BB, button=self.rng.randrange(n))
+            if self.stacks:
+                self.game.stacks = [self._stack() for _ in range(n)]
             cards = self.rng.sample(range(52), 2 * n + 5)
             self.game.start_hand(holes={i: cards[2 * i:2 * i + 2] for i in range(n)}, board=cards[2 * n:])
             self._others()
@@ -51,6 +56,11 @@ class Table:
         if self.game.hand_over:
             return None, None, self.game.result.deltas[HERO] / BB, True
         return (*self._observe(), 0.0, False)
+
+    def _stack(self) -> int:
+        """Chips for one player. Drawn evenly on a log scale, so 10 to 20 big blinds come up as often as 100 to 200."""
+        lo, hi = self.stacks
+        return round(BB * math.exp(self.rng.uniform(math.log(lo), math.log(hi))))
 
     def _others(self) -> None:
         game = self.game
