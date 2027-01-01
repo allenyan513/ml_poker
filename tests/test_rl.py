@@ -129,3 +129,37 @@ def test_a_saved_policy_plays_at_a_real_table(tmp_path, monkeypatch):
     won = ring.deal([RLBot.load("try", seed=1)] + [randoms(random.Random(i)) for i in range(3)], random.Random(1))
     assert sum(won) == pytest.approx(0, abs=1e-9)
     RLBot._loaded.clear()
+
+
+def test_a_saved_model_carries_its_record_and_is_never_overwritten_silently(tmp_path):
+    from holdem.deep.rl import models, next_version
+    policy = Policy.fresh(seed=1)
+    record = {"parent": "fresh", "opponents": "pro", "exam": {"Pro AIs": [1.5, 2.0]}}
+    policy.save("v1", record, folder=tmp_path)
+    assert Policy.load("v1", folder=tmp_path).record == record
+    with pytest.raises(FileExistsError):
+        policy.save("v1", folder=tmp_path)
+    policy.save("v1", {"parent": "v1"}, overwrite=True, folder=tmp_path)
+    policy.save("v10", folder=tmp_path)
+    policy.save("try", folder=tmp_path)
+    assert list(models(tmp_path)) == ["v1", "v10", "try"]                # the numbered line first, in order
+    assert models(tmp_path)["v1"] == {"parent": "v1"}
+    assert next_version(tmp_path) == "v11"
+
+
+def test_seats_are_described_by_text_and_can_be_a_saved_policy(tmp_path, monkeypatch):
+    import pickle
+
+    from holdem.bots import Bot
+    from holdem.deep import rl
+    monkeypatch.setattr(rl, "models_dir", lambda: tmp_path)
+    Policy.fresh(seed=1).save("v1")
+    RLBot._loaded.clear()
+    seats = pickle.loads(pickle.dumps(rl.Seats("t,rl:v1")))                # it travels to worker processes
+    made = [seats(random.Random(i)) for i in range(20)]
+    assert {type(bot) for bot in made} == {Bot, RLBot}
+    batch = collect(Policy.fresh(seed=2), Table(rl.Seats("rl:v1"), seed=1), hands=20)
+    assert len(batch.rewards) == 20
+    with pytest.raises(ValueError):
+        rl.Seats("x")
+    RLBot._loaded.clear()

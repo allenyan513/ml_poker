@@ -17,6 +17,8 @@ uv run --group ml python -m holdem.deep.rl learn fresh critic     # step 5: step
 uv run --group ml python -m holdem.deep.rl learn pro big          # step 6: 40,000 hands per batch on every core (4 minutes)
 uv run --group ml python -m holdem.deep.rl learn pro big ppo      # step 7: the same with PPO; saves data/models/rl-pro-ppo.pt
 uv run --group ml ring --table "rl:pro-ppo,clone*5"               # step 7: seat the saved policy in the ring arena
+uv run --group ml python -m holdem.deep.rl models                 # step 9: every saved policy with its record
+uv run --group ml python -m holdem.deep.rl learn v1 big ppo vs=pro,pro,t,l,c   # step 9: go on from a saved model
 ```
 
 ## Step 1: the table as an environment (`env.py`)
@@ -243,7 +245,7 @@ changed. The exam, 30,000 hands per table, bb/100:
 |---|---|---|---|---|
 | Pro AI | +2 ±5 | +26 ±8 | +41 ±10 | +99 ±11 |
 | PPO from the Pro AI, trained on Pro AIs (step 7) | +63 ±9 | −120 ±15 | −92 ±20 | −176 ±24 |
-| **PPO from the Pro AI, mixed tables** (`rl:pro-mixed`) | +13 ±8 | +114 ±11 | +257 ±15 | +622 ±23 |
+| **PPO from the Pro AI, mixed tables** (`rl:pro-mixed`, since step 9 `rl:v1`) | +13 ±8 | +114 ±11 | +257 ±15 | +622 ±23 |
 | PPO from scratch, mixed tables (`rl:fresh-mixed`) | +7 ±9 | +3 ±9 | +46 ±16 | +121 ±27 |
 
 Checked in the ring arena (real engine, duplicate deals, the shipped Pro AI; six players, 9,000 hands per table):
@@ -267,7 +269,59 @@ gain is knowing these particular bots. How it does against a player it has never
 heads-up, an earlier version of itself) is not measured. Its own weaknesses are not measured either: the step-7
 experiment (train a fresh learner against it) is the way to look for them.
 
+## Step 9: named models, and looking for v1's holes
+
+**Models have names and a record.** `Policy.save(name, record)` writes the record into the file (parent, training
+opponents, batches, rule, date, the four exam numbers) and refuses a name that exists; `python -m holdem.deep.rl
+models` lists them, the numbered line first. The best policy of step 8 (`rl:pro-mixed`) is now **`rl:v1`**, same
+weights. Training can start from any saved model and against any seats, written as text:
+
+```
+python -m holdem.deep.rl learn v1 big ppo vs=pro,pro,t,l,c        # saved as the next version (v2)
+python -m holdem.deep.rl learn fresh big ppo vs=rl:v1 name=probe   # every opponent a copy of v1
+```
+
+`Seats("pro,pro,t,l,c")` draws each seat on its own from the list (`pro`, `t`, `l`, `c`, `rl:<name>`).
+
+**The probe.** Step 7 found the Pro AI's hole by training a learner against it. The same against v1: every
+opponent a copy of v1, PPO, 30 batches of 40,000 hands (3 minutes; v1 as an opponent is as fast as the Pro AI).
+
+| Learner | Against five... v1, before | after | ring arena, among five v1 |
+|---|---|---|---|
+| Fresh network (`rl:fresh-vs-v1`) | −460 ±12 | +177 ±8 | +221 ±32 |
+| v1 itself (`rl:v1-vs-v1`) | +6 ±5 | +90 ±5 | +85 ±14 (heads-up +125 ±25) |
+
+A network that knew nothing three minutes earlier takes 177 bb/100 from v1. v1 is far from unexploitable. What
+the players do at a table of v1 (shares of decisions):
+
+| | Fold | Call | Raise up to pot | Overbet | All-in |
+|---|---|---|---|---|---|
+| v1 | 42% | 28% | 26% | 3% | 1% |
+| Fresh probe | 14% | 22% | 15% | 45% | 5% |
+| v1 trained against v1 | 32% | 11% | 43% | 12% | 1% |
+
+The same hole as the Pro AI's, inherited: v1 folds too much to very large bets. Its training tables had nobody who
+overbets (the rule bots bet 0.4 to 1 pot, the Pro AI overbets 2% of the time), so nothing ever taught it to defend.
+
+The two probes at the four-table exam:
+
+| | Pro AIs | Tight bots | Loose bots | Passive bots |
+|---|---|---|---|---|
+| v1 | +13 ±8 | +114 ±11 | +257 ±15 | +622 ±23 |
+| Fresh probe | +35 ±14 | −827 ±23 | −1,318 ±36 | −1,516 ±37 |
+| v1 trained against v1 | +69 ±8 | +54 ±13 | +83 ±18 | +438 ±24 |
+
+- The fresh probe is a specialist again: it beats v1 and the Pro AI and is destroyed by anything that calls.
+- **v1 trained against itself is the interesting one**: it never saw a rule bot in those three minutes and still
+  wins at all four tables (less from the bots than v1, more from the Pro AI), and it beats v1 by 85 to 125.
+  Starting from a sound policy, a round against itself moved it without wrecking it. At one table with every
+  kind of player (ring arena, 9,000 hands) the two are level: v1 +141 ±21, v1-vs-v1 +123 ±25, Pro AI +38.
+
+What this says about the exam: four fixed opponents measure how well a policy handles those four. They do not
+measure how hard it is to beat. That needs the probe ("how much does a fresh learner take from it in three
+minutes": Pro AI 105, v1 177), which is this project's stand-in for exploitability from phases 2 to 4.
+
 ## Not done yet
 
-Looking for the new policy's own holes, self-play, luck removal at all-ins, opponent profiles in the state, self-play. Open design
-questions are collected in issue #20.
+Closing the overbet hole (past probes and past versions among the training opponents, i.e. self-play with a pool), luck removal at all-ins, opponent profiles in the state, self-play. Open design
+questions are collected at the end of issue #23.
