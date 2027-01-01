@@ -105,7 +105,7 @@ The few cells that do not match are all borderline hands: going all-in and foldi
 The extra hands (T6o, J3o, 87o and so on) have 38%-40% equity against the published all-in range, while a call needs at least 40% (add 4 to win 10);
 this number comes out the same whether computed from the equity table or by simulating deals directly. So under the rules here they should fold. That chart may use a different convention at shallow stacks; the reason was not tracked down.
 
-## Step 3: betting abstraction (`betting.py`, `hunl.py`)
+## Step 3: betting abstraction (`blueprint/betting.py`, `blueprint/game.py`)
 
 ```bash
 pnpm poker:tree                 # how big each of several betting schemes is
@@ -126,7 +126,7 @@ Betting abstraction says each bet must be picked from a few sizes. The default i
 
 In addition, each street allows at most 3 sized bets / raises. Other sizes available are t (one-third pot), q (three-quarters pot) and d (double pot).
 
-**The betting tree (`betting.py`)** only knows about bets, not cards: a betting state is fully determined by the string of actions before it.
+**The betting tree (`blueprint/betting.py`)** only knows about bets, not cards: a betting state is fully determined by the string of actions before it.
 For example `pc/xh` = preflop the small blind raises pot and the big blind calls; on the flop the big blind checks and the small blind bets half pot.
 Chip units are the same as in the Phase 1 engine (200 each, big blind 2, that is 100 bb).
 
@@ -144,7 +144,7 @@ Chip units are the same as in the Phase 1 engine (200 each, big blind 2, that is
 Add one more size and the tree is over ten times bigger; the tree grows mainly on the later streets (the river is more than half of it).
 The cost per iteration of sampled CFR grows much more slowly (the tree is 1700 times bigger, an iteration only 21 times dearer), because it tries every action only on "its own" turns.
 
-**The scaled-down hold'em (`hunl.py`)** puts real cards and the betting tree together. It is again written to the `toy/base.py` interface, and sampled CFR runs on it without changing a line.
+**The scaled-down hold'em (`blueprint/game.py`)** puts real cards and the betting tree together. It is again written to the `toy/base.py` interface, and sampled CFR runs on it without changing a line.
 Two differences from the small games: the possible deals cannot be listed, so only `draw()` is provided, which means the original CFR and exploitability, which walk the whole tree, cannot be used here;
 all 9 cards are dealt at the start and stored in the state, board cards are only turned over as play reaches each street, and no more dealing happens in the middle of a hand.
 
@@ -153,10 +153,10 @@ sampled CFR runs but learns nothing (almost every infoset is seen only once, `te
 Merging the post-flop cards into 50 buckets gives 1.86M, and 200 buckets gives 7.4M. How to merge is step 4, which plugs into the `HeadsUp(cards=...)` parameter.
 Which betting scheme to train with is decided in step 5: hp/3 does about 8.6M iterations an hour, and if that is not enough we fall back to p/3.
 
-Evidence that it is right (`tests/test_betting.py`, `tests/test_hunl.py`): 6 configurations each walk 300 random hands, and every step is replayed as it is in the real Phase 1 engine.
+Evidence that it is right (`tests/test_blueprint_betting.py`, `tests/test_blueprint_game.py`): 6 configurations each walk 300 random hands, and every step is replayed as it is in the real Phase 1 engine.
 The player to act is the same, every action is legal, and the final result is the same; the tree counts match an honest walk over every node.
 
-## Step 4: card abstraction (`abstraction.py`)
+## Step 4: card abstraction (`blueprint/abstraction.py`)
 
 ```bash
 pnpm poker:buckets                                  # bucket cut lines, what kind of hands are in each bucket, how far the infoset count drops
@@ -221,7 +221,7 @@ facing a bet, the better the hand the more it calls. Over 20K hands against a ra
 - Every bucket is the same size, so within the best 10% "the nuts" and "top pair with a good kicker" cannot be told apart; in big pots at 100 bb this difference matters a lot. We could add buckets, or cut the top more finely.
 - The pool is a finite 400K hands, so what is learned is "the strategy on these 400K hands". Learning by bucket does not memorise specific cards, so the bias is small; if it is not enough, more can be dealt.
 
-## Step 5: training the blueprint (`blueprint.py`)
+## Step 5: training the blueprint (`blueprint/train.py`)
 
 ```bash
 pnpm poker:blueprint                      # how far training has got, the training curve, the learned preflop chart and river strategy
@@ -290,7 +290,7 @@ an exploiter trained for 2M iterations still measured only 0.05 bb per hand. Wit
 - This yardstick only measures inside the **scaled-down game**: it answers "in a world where you can only bet half pot, pot or all-in, and cards come in only 10 buckets, how hard is the blueprint to exploit".
   In real hold'em the opponent can bet any amount and sees every card exactly, and the loss caused by the abstraction itself cannot be measured here. That is what playing for real in step 6 has to answer.
 
-## Step 6: back to the table (`agent.py`, `arena.py`)
+## Step 6: back to the table (`blueprint/bot.py`, `arena.py`)
 
 ```bash
 pnpm poker --bots a                 # you play heads-up against the Blueprint AI

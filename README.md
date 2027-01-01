@@ -60,17 +60,21 @@ The web table has its own page: [web/README.md](web/README.md).
 
 ```text
 src/holdem/
-  cards.py  game.py  odds.py  bots.py  cli.py     the game: evaluator, engine, hints, rule bots, command line
+  cards.py  game.py  odds.py  preflop.py  bots.py the game: evaluator, engine, hints, starting hands, rule bots
+  cli.py  webapi.py  arena.py  ring.py            playing (command line, web page) and measuring (heads-up, full table)
   toy/                                            small games (Kuhn, Leduc, push/fold) and CFR, MCCFR, exploitability
-  preflop.py  betting.py  hunl.py  abstraction.py the scaled-down heads-up game
-  blueprint.py  agent.py  arena.py                training the table, playing it, measuring it
-  ring.py                                         the same yardstick for a full table (six players)
-  deep/                                           everything that needs PyTorch (uv run --group ml ...)
-  clone.py  phh.py                                the pro clone in plain Python; reader for public hand histories
-  webapi.py                                       the adapter the web page talks to
+  blueprint/                                      tabular CFR on a scaled-down heads-up game -> the Blueprint AI
+  deepcfr/                                        Deep CFR, a network instead of the table (PyTorch)
+  clone/                                          imitating professionals' hands -> the Pro AI (bot.py plays without PyTorch)
+  rl/                                             reinforcement learning from the Pro AI (PyTorch)
+  nets/                                           the card-reading network the three neural AIs share (PyTorch)
+  data/                                           strategies, weights and tables shipped with the code
 web/                                              the static page (Pyodide), local server, build script
 tests/                                            uv run --group ml pytest -q
 ```
+
+Inside a training directory the names repeat: `train.py` trains, `bot.py` is the player at the table
+(`act(view)`). PyTorch is needed with `uv run --group ml ...` only.
 
 Humans, bots and AIs all play through the same three calls, and tests check that a player never sees hidden cards
 and that chips are conserved over 10,000 random hands:

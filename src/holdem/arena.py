@@ -17,8 +17,8 @@ from __future__ import annotations
 import math
 import random
 
-from .agent import BlueprintBot, blueprint_path
-from .blueprint import load_strategy
+from .blueprint.bot import BlueprintBot, blueprint_path
+from .blueprint.train import load_strategy
 from .bots import STYLES, Bot, RandomBot
 from .game import Game
 
@@ -42,8 +42,8 @@ def label(spec: str) -> str:
 
 def make_bot(spec: str, seed: int):
     """c / t / l are the three rule-based bots, random plays at random, bp is the default blueprint, bp:NAME is a named blueprint;
-    net is the network shipped with the code, net:NAME is one you trained yourself (data/models/<NAME>/);
-    clone is the shipped pro clone, clone:WHO one you trained yourself (data/models/clone-<WHO>.pt)."""
+    net is the network shipped with the code, net:NAME is one you trained yourself (data/models/deepcfr/<NAME>/);
+    clone is the shipped pro clone, clone:WHO one you trained yourself (data/models/clone/<WHO>.pt)."""
     if spec in STYLES:
         return Bot(spec, seed=seed)
     if spec == "random":
@@ -57,16 +57,16 @@ def make_bot(spec: str, seed: int):
         meta, strategy = _LOADED[path]
         return BlueprintBot(strategy, meta, seed)
     if spec == "net" or spec.startswith("net:"):
-        from .deep.agent import NetBot, policy_path   # load PyTorch only when it is used: the other bots don't need it
+        from .deepcfr.bot import NetBot, policy_path   # load PyTorch only when it is used: the other bots don't need it
         return NetBot.load(policy_path(spec[4:] or None), seed)
     if spec.startswith("rl:"):
-        from .deep.rl import RLBot                   # a policy trained by reinforcement learning (data/models/rl-<NAME>.pt)
+        from .rl.train import RLBot                   # a policy trained by reinforcement learning (data/models/rl/<NAME>.pt)
         return RLBot.load(spec[3:], seed)
     if spec == "clone":
-        from .clone import CloneBot                  # Phase 5: the shipped pro clone, plain Python
+        from .clone.bot import CloneBot                  # Phase 5: the shipped pro clone, plain Python
         return CloneBot.load(seed)
     if spec.startswith("clone:"):
-        from .deep.clone import CloneBot             # one you trained yourself (data/models/clone-<WHO>.pt), needs PyTorch
+        from .clone.train import CloneBot             # one you trained yourself (data/models/clone/<WHO>.pt), needs PyTorch
         return CloneBot.load(spec[6:], seed)
     raise ValueError(f"Unknown bot: {spec} (choose from c, t, l, random, bp, bp:NAME, net, net:NAME, clone, clone:WHO, rl:NAME)")
 

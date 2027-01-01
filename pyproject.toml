@@ -11,14 +11,14 @@ dependencies = []
 [project.scripts]
 poker = "holdem.cli:main"
 toy = "holdem.toy.play:main"
-tree = "holdem.hunl:main"
-buckets = "holdem.abstraction:main"
-blueprint = "holdem.blueprint:main"
+tree = "holdem.blueprint.game:main"
+buckets = "holdem.blueprint.abstraction:main"
+blueprint = "holdem.blueprint.train:main"
 arena = "holdem.arena:main"
 ring = "holdem.ring:main"
-net = "holdem.deep.strength:main"
-deep = "holdem.deep.cfr:main"
-clone = "holdem.deep.clone:main"
+net = "holdem.nets.strength:main"
+deep = "holdem.deepcfr.cfr:main"
+clone = "holdem.clone.train:main"
 
 [build-system]
 requires = ["hatchling"]

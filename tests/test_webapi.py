@@ -157,7 +157,7 @@ def test_hint_is_computed_from_the_humans_view_only(monkeypatch):
 
 def test_heads_up_hint_carries_the_blueprints_mix_from_the_humans_view(monkeypatch):
     # Heads-up, the hint has one more item: the share of each action if the blueprint sat in your seat. It too may only use your seat's View
-    from holdem.agent import BlueprintBot
+    from holdem.blueprint.bot import BlueprintBot
 
     seen = []
     real = BlueprintBot.locate
@@ -309,9 +309,9 @@ def test_levels_cover_the_whole_cast_and_the_blueprint_only_sits_heads_up():
 
 
 def test_each_seat_gets_a_character_of_its_level_and_keeps_it_secret_until_the_end():
-    from holdem.agent import BlueprintBot
+    from holdem.blueprint.bot import BlueprintBot
     from holdem.bots import Bot
-    from holdem.clone import CloneBot
+    from holdem.clone.bot import CloneBot
     levels = ["hard", "medium", "easy", "easy"]
     for seed in range(12):
         s = Session(seed=seed)

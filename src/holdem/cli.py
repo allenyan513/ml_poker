@@ -429,16 +429,16 @@ MIXED = {**STYLES, "p": PRO}                   # these can share a table of any 
 
 def _make_bot(key: str, seed: float):
     if key == "a":
-        from .agent import BlueprintBot  # read the blueprint file only when it is used
+        from .blueprint.bot import BlueprintBot  # read the blueprint file only when it is used
         return BlueprintBot.load(seed=seed)
     if key == "n":
         try:
-            from .deep.agent import NetBot  # load PyTorch only when it is used
+            from .deepcfr.bot import NetBot  # load PyTorch only when it is used
         except ImportError:
             raise SystemExit("Network AI needs PyTorch: use pnpm poker:deep play (or uv run --group ml poker --bots n)") from None
         return NetBot.load(seed=seed)
     if key == "p":
-        from .clone import CloneBot  # plain Python, no PyTorch; reads the shipped weights only when it is used
+        from .clone.bot import CloneBot  # plain Python, no PyTorch; reads the shipped weights only when it is used
         return CloneBot.load(seed=seed)
     return Bot(key, seed=seed)
 
