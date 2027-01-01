@@ -32,6 +32,9 @@ little less likely. One small change to the network per batch, then play again w
     uv run --group ml python -m holdem.rl.train learn fresh critic     # step 5: step 4's runs with the critic
     uv run --group ml python -m holdem.rl.train learn pro big          # step 6: 40,000 hands per batch on every core
     uv run --group ml python -m holdem.rl.train learn pro big ppo      # step 7: the same with PPO
+    uv run --group ml python -m holdem.rl.train probe v1 probe-v1-a 1  # keep a student that studied only v1, to seat it later as rl:probe-v1-a
+    uv run --group ml python -m holdem.rl.train depths pro v1          # the same models at 15, 40, 100, 250 big blinds and at mixed stacks
+    uv run --group ml python -m holdem.rl.train report pro v1          # the two numbers a model is judged by: exam and probe
 """
 
 from __future__ import annotations
@@ -321,17 +324,17 @@ def ppo(policy: Policy, batch: Batch, optimizer: torch.optim.Optimizer, critic: 
 
 
 def train(policy: Policy, iterations: int = 30, hands: int = 2000, lr: float = 1e-3, seed: int = 1, opponents=fast_pros, say=print,
-          critic: Critic | None = None, warmup: int = 5, workers: int = 0, rule=reinforce) -> list[float]:
+          critic: Critic | None = None, warmup: int = 5, workers: int = 0, rule=reinforce, stacks=None) -> list[float]:
     """collect -> rule (reinforce or ppo), `iterations` times. Returns the bb/100 of each batch as it was played (the training curve).
     With a critic: it first watches `warmup` batches without the policy changing, then judges every batch before learning from it.
-    workers: how many processes play the hands (0 = this one)."""
+    workers: how many processes play the hands (0 = this one). stacks: as in Table (None = 100 big blinds each)."""
     if workers:
-        collector = Collector(opponents, seed=seed, workers=workers)
+        collector = Collector(opponents, seed=seed, workers=workers, stacks=stacks)
         try:
             return _train(policy, lambda: collector.collect(policy, hands), iterations, lr, say, critic, warmup, rule)
         finally:
             collector.close()
-    env = Table(opponents, seed=seed)
+    env = Table(opponents, seed=seed, stacks=stacks)
     return _train(policy, lambda: collect(policy, env, hands), iterations, lr, say, critic, warmup, rule)
 
 
@@ -364,11 +367,11 @@ def _join(parts: list[Batch]) -> Batch:
 _WORKER: dict = {}
 
 
-def _start(opponents, sizes, seed) -> None:
+def _start(opponents, sizes, seed, stacks=None) -> None:
     """Runs once in every worker process: its own table, its own dice."""
     torch.set_num_threads(1)
     me = multiprocessing.current_process()._identity[0]
-    _WORKER["env"] = Table(opponents, sizes, seed * 1000 + me)
+    _WORKER["env"] = Table(opponents, sizes, seed * 1000 + me, stacks)
     _WORKER["dice"] = random.Random(seed * 1000 + me)
 
 
@@ -380,9 +383,9 @@ def _work(job) -> Batch:
 class Collector:
     """collect() on several cores: every worker process plays its share of the hands with a copy of the network."""
 
-    def __init__(self, opponents=fast_pros, sizes=(2, 9), seed: int = 1, workers: int | None = None):
+    def __init__(self, opponents=fast_pros, sizes=(2, 9), seed: int = 1, workers: int | None = None, stacks=None):
         self.workers = workers or max(1, (os.cpu_count() or 2) - 1)
-        self.pool = multiprocessing.get_context("spawn").Pool(self.workers, _start, (opponents, sizes, seed))
+        self.pool = multiprocessing.get_context("spawn").Pool(self.workers, _start, (opponents, sizes, seed, stacks))
 
     def collect(self, policy: Policy, hands: int) -> Batch:
         share = -(-hands // self.workers)
@@ -392,16 +395,18 @@ class Collector:
         self.pool.terminate()
 
 
-def evaluate(policy: Policy, hands: int = 4000, seed: int = 1, opponents=pros, sizes=(2, 9), workers: int = 0) -> tuple[float, float]:
-    """Play `hands` hands in the environment. Returns (bb/100 won, standard error). workers: processes (0 = this one)."""
+def evaluate(policy: Policy, hands: int = 4000, seed: int = 1, opponents=pros, sizes=(2, 9), workers: int = 0,
+             stacks=None) -> tuple[float, float]:
+    """Play `hands` hands in the environment. Returns (bb/100 won, standard error). workers: processes (0 = this one).
+    stacks: (fewest, most) big blinds per player, as in Table; None = 100 each."""
     if workers:
-        collector = Collector(opponents, sizes, seed, workers)
+        collector = Collector(opponents, sizes, seed, workers, stacks)
         try:
             rewards = collector.collect(policy, hands).rewards
         finally:
             collector.close()
     else:
-        rewards = collect(policy, Table(opponents, sizes, seed), hands).rewards
+        rewards = collect(policy, Table(opponents, sizes, seed, stacks), hands).rewards
     return 100 * float(rewards.mean()), 100 * float(rewards.std()) / math.sqrt(len(rewards))
 
 
@@ -453,9 +458,67 @@ def _card(c: int) -> str:
     return code(c)
 
 
+DEPTHS = (("15 bb", (15, 15)), ("40 bb", (40, 40)), ("100 bb", (100, 100)), ("250 bb", (250, 250)), ("10 to 300, each player", (10, 300)))
+
+
+def depths(names: list[str], hands: int = 60_000) -> None:
+    """depths NAME ...: what each model wins at mixed tables when the stacks are not the 100 big blinds it trained with."""
+    workers = max(1, (os.cpu_count() or 2) - 1)
+    for name in names:
+        policy = Policy.from_pro() if name == "pro" else Policy.load(name, seed=1)
+        for label, stacks in DEPTHS:
+            won, se = evaluate(policy, hands, seed=7, opponents=Seats(MIXED), workers=workers, stacks=stacks)
+            print(f"{name:10s} {label:24s} {won:+6.0f} ±{se:.0f} bb/100", flush=True)
+
+
+def probe(target: str, seed: int = 1, batches: int = 30, hands: int = 40_000, test: int = 100_000,
+          workers: int | None = None, keep: str | None = None) -> tuple[float, float]:
+    """How much can be taken from `target` (pro or a saved model) by someone who studies only it: a blank network is
+    trained against nothing but copies of target, then plays fresh hands against them. Returns (bb/100 it wins,
+    standard error). The lower, the harder target is to beat; a different seed is a different student.
+    keep: save the student under this name, so it can sit at later training tables as rl:<keep>."""
+    workers = max(1, (os.cpu_count() or 2) - 1) if workers is None else workers
+    seats = Seats("pro" if target == "pro" else f"rl:{target}")
+    student = Policy.fresh(seed=seed)
+    train(student, iterations=batches, hands=hands, lr=1e-3, seed=seed, opponents=seats, say=lambda line: None,
+          workers=workers, rule=ppo)
+    took = evaluate(student, test, seed=99, opponents=seats, workers=workers)
+    if keep:
+        student.save(keep, {"parent": "fresh", "opponents": seats.spec, "rule": "ppo", "batches": batches, "hands": hands,
+                            "lr": 1e-3, "date": time.strftime("%Y-%m-%d"), "against": [round(v, 1) for v in took],
+                            "probe of": target})
+    return took
+
+
+def report(target: str, students=(1, 2)) -> dict:
+    """The two numbers a model is judged by. exam: what it wins alone at each of the four fixed tables (higher is
+    better). probe: what each of several students takes from it (lower is better)."""
+    policy = Policy.from_pro() if target == "pro" else Policy.load(target, seed=1)
+    return {"exam": exam(policy), "probe": [probe(target, seed) for seed in students]}
+
+
+def show_report(say, name: str, result: dict) -> None:
+    tables = result["exam"]
+    worst = min(tables, key=lambda k: tables[k][0])
+    took = [won for won, _ in result["probe"]]
+    say(f"{name:12s} exam: " + "  ".join(f"{table} {won:+.0f} ±{se:.0f}" for table, (won, se) in tables.items()))
+    say(f"{'':12s} worst table: {tables[worst][0]:+.0f} ({worst})    probe takes: "
+        + ", ".join(f"{won:+.0f} ±{se:.0f}" for won, se in result["probe"])
+        + f"    (students differ by {max(took) - min(took):.0f})")
+
+
+def reports(names: list[str]) -> None:
+    """report NAME ...: the exam and the probe for each model (pro = the Pro AI). About seven minutes per model."""
+    for name in names:
+        began = time.time()
+        show_report(print, name, report(name))
+        print(f"{'':12s} ({time.time() - began:.0f} s)", flush=True)
+
+
 def learn(words: list[str]) -> None:
-    """learn START [big] [ppo] [critic] [vs=SEATS] [name=NAME]: START is fresh, pro or a saved model; SEATS as in Seats
-    (default: Pro AIs); with `big` the result is examined at the four tables and saved under NAME (default: the next
+    """learn START [big] [ppo] [critic] [vs=SEATS] [stacks=LO-HI] [name=NAME]: START is fresh, pro or a saved model;
+    SEATS as in Seats (default: Pro AIs); stacks=10-300 gives every player its own stack in that range of big blinds
+    every hand (default: 100 each); with `big` the result is examined at the four tables and saved under NAME (default: the next
     version number) together with its record."""
     start = words[0] if words else "fresh"
     flags = [w for w in words[1:] if "=" not in w]
@@ -466,21 +529,23 @@ def learn(words: list[str]) -> None:
     policy = Policy.fresh() if start == "fresh" else Policy.from_pro() if start == "pro" else Policy.load(start, seed=1)
     lr = 1e-3 if start == "fresh" else 1e-4                      # a trained network is nudged more gently
     spec = given.get("vs", "pro")
+    stacks = tuple(float(x) for x in given["stacks"].split("-")) if "stacks" in given else None
     opponents, rule = Seats(spec), ppo if "ppo" in flags else reinforce
     name = given.get("name") or next_version()
     if big and name in models():
         raise SystemExit(f"rl:{name} exists already; pick another name=")
-    before = evaluate(policy, test, seed=99, opponents=opponents, workers=workers)
+    before = evaluate(policy, test, seed=99, opponents=opponents, workers=workers, stacks=stacks)
     print(f"start ({start}): {before[0]:+.0f} ±{before[1]:.0f} bb/100 against {spec}")
     began = time.time()
-    train(policy, hands=hands, lr=lr, critic=Critic() if "critic" in flags else None, workers=workers, rule=rule, opponents=opponents)
-    after = evaluate(policy, test, seed=99, opponents=opponents, workers=workers)
+    train(policy, hands=hands, lr=lr, critic=Critic() if "critic" in flags else None, workers=workers, rule=rule, opponents=opponents,
+          stacks=stacks)
+    after = evaluate(policy, test, seed=99, opponents=opponents, workers=workers, stacks=stacks)
     print(f"after 30 batches of {hands:,} hands ({time.time() - began:.0f} s): {after[0]:+.0f} ±{after[1]:.0f} bb/100 (same test tables as the start)")
     if big:
         result = exam(policy)
         show_exam(print, "exam", result)
         record = {"parent": start, "opponents": spec, "rule": rule.__name__, "batches": 30, "hands": hands, "lr": lr,
-                  "date": time.strftime("%Y-%m-%d"), "against": [round(v, 1) for v in after],
+                  "stacks": given.get("stacks", "100"), "date": time.strftime("%Y-%m-%d"), "against": [round(v, 1) for v in after],
                   "exam": {k: [round(v, 1) for v in pair] for k, pair in result.items()}}
         print(f"saved {policy.save(name, record)}; seat it in the arenas as rl:{name}")
 
@@ -495,6 +560,14 @@ def main() -> None:
         return show_models()
     if sys.argv[1:2] == ["learn"]:
         return learn(sys.argv[2:])
+    if sys.argv[1:2] == ["probe"]:                 # probe TARGET NAME [SEED]: train a student against TARGET and keep it
+        target, name = sys.argv[2:4]
+        won, se = probe(target, int(sys.argv[4]) if sys.argv[4:] else 1, keep=name)
+        return print(f"rl:{name} takes {won:+.0f} ±{se:.0f} bb/100 from {target}; saved")
+    if sys.argv[1:2] == ["depths"]:
+        return depths(sys.argv[2:] or ["pro"])
+    if sys.argv[1:2] == ["report"]:
+        return reports(sys.argv[2:] or ["pro"])
     for name, policy in (("fresh network (random weights)", Policy.fresh()), ("copy of the Pro AI", Policy.from_pro())):
         won, se = evaluate(policy)
         print(f"{name:32s} {won:+7.0f} ±{se:.0f} bb/100 against Pro AIs, tables of 2 to 9")

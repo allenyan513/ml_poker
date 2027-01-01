@@ -163,3 +163,48 @@ def test_seats_are_described_by_text_and_can_be_a_saved_policy(tmp_path, monkeyp
     with pytest.raises(ValueError):
         rl.Seats("x")
     RLBot._loaded.clear()
+
+
+def test_the_probe_trains_a_student_against_the_target_only(tmp_path, monkeypatch):
+    from holdem.rl import train as rl
+    monkeypatch.setattr(rl, "models_dir", lambda: tmp_path)
+    Policy.fresh(seed=1).save("v1")
+    RLBot._loaded.clear()
+    seen = []
+    real = rl.train
+    monkeypatch.setattr(rl, "train", lambda policy, **kw: seen.append(kw["opponents"].spec) or real(policy, **kw))
+    won, error = rl.probe("v1", seed=3, batches=1, hands=30, test=30, workers=0)
+    assert seen == ["rl:v1"] and error > 0 and -10_000 < won < 10_000
+    rl.probe("v1", seed=3, batches=1, hands=30, test=30, workers=0, keep="probe-v1-a")
+    assert rl.models()["probe-v1-a"]["probe of"] == "v1"                    # kept, so it can be seated as rl:probe-v1-a
+    assert rl.next_version() == "v2"                                        # and it is not part of the numbered line
+    RLBot._loaded.clear()
+
+
+def test_a_report_shows_the_worst_table_and_how_far_the_students_differ():
+    from holdem.rl.train import show_report
+    lines = []
+    show_report(lines.append, "v1", {"exam": {"Pro AIs": (13.0, 8.0), "Tight bots": (114.0, 11.0)},
+                                     "probe": [(177.0, 8.0), (150.0, 9.0)]})
+    text = " ".join(lines)
+    assert "worst table: +13 (Pro AIs)" in text and "+177 ±8, +150 ±9" in text and "students differ by 27" in text
+
+
+def test_training_can_use_stacks_of_any_depth():
+    seen = set()
+
+    class Watch(Table):
+        def reset(self):
+            out = super().reset()
+            seen.update(self.game.stacks)
+            return out
+
+    from holdem.rl import train as rl
+    import pytest as _pytest
+    patch = _pytest.MonkeyPatch()
+    patch.setattr(rl, "Table", Watch)
+    try:
+        curve = train(Policy.fresh(seed=1), iterations=1, hands=40, opponents=randoms, say=lambda line: None, stacks=(10, 300))
+    finally:
+        patch.undo()
+    assert len(curve) == 1 and len(seen) > 30                    # many different stacks, not one

@@ -321,7 +321,165 @@ What this says about the exam: four fixed opponents measure how well a policy ha
 measure how hard it is to beat. That needs the probe ("how much does a fresh learner take from it in three
 minutes": Pro AI 105, v1 177), which is this project's stand-in for exploitability from phases 2 to 4.
 
+## Step 10: one report per model (`report`)
+
+Before training anything new, the two yardsticks of step 9 became one command, so that every later model is judged
+the same way:
+
+```bash
+uv run --group ml python -m holdem.rl.train report pro v1 v1-vs-v1     # about eight minutes per model
+```
+
+```text
+a saved model ──▶  exam:  what it wins alone at each of the four fixed tables     higher is better
+                   probe: what a blank network takes from it after studying       lower is better
+                          only it for 30 batches (done twice, two students)
+```
+
+`probe(target, seed)` trains a fresh network with PPO against copies of the target only and plays 100,000 fresh
+hands against them; `report(target)` is the exam plus two probes with different seeds, so the line also shows how
+far two students disagree. Nothing is saved and no model is changed.
+
+| | Pro AIs | Tight bots | Loose bots | Passive bots | Worst table | Probe takes (two students) |
+|---|---|---|---|---|---|---|
+| Pro AI | +2 ±5 | +26 ±8 | +41 ±10 | +99 ±11 | +2 | +106, +83 |
+| v1 | +8 ±8 | +128 ±11 | +238 ±15 | +674 ±23 | +8 | +206, +207 |
+| v1 trained against v1 | +74 ±8 | +38 ±13 | +50 ±18 | +521 ±24 | +38 | +1,115, +1,200 |
+
+What it shows:
+
+- **The exam and the probe disagree, and the probe is the one to believe.** By the exam alone, v1 trained against
+  itself looks like the most balanced of the three (best worst table, beats the Pro AI by 74). The probe says it is
+  by far the easiest to beat: a student takes more than 1,100 bb/100 from it, five times what it takes from v1.
+- **How the student does it** (checked on 40,000 more hands): it wins 88% of its hands, 20 bb on average, and
+  loses 59 bb in the other 12%. It raises 60% of its decisions, at every size, and almost never folds (3%). So
+  the target puts chips in and then gives up to further pressure. Against v1 the student instead overbets (42% of
+  its decisions are raises of 1.6 pots or more) and wins 78% of hands at 9 bb.
+- **So one round of self-play made the model much easier to beat**, although it beat its parent by 90. Step 9
+  called that model "the interesting one"; it had only been examined, not probed. This is the circling that
+  training against the current self alone is known for, now measured here.
+- **The order is Pro AI, v1, v1 trained against v1**: each training step so far bought exam points and paid for
+  them with a larger hole.
+- **How steady the ruler is**: two students differ by 23 on the Pro AI, 1 on v1 and 85 on the third, against a
+  stated error of about ±9 each. The stated error only covers the 100,000 test hands, not the luck of the
+  student's own training. Differences of several hundred between models are far outside that; a difference of
+  20 or 30 between two models would need more students.
+
+The goal for what follows, in these terms: a training recipe where more time moves the probe's take down while
+the worst exam table does not fall.
+
+## Step 11: the probes join the training table (v2)
+
+v1 folds too much to very large bets because nobody at its training tables bet that way. The students that found
+the hole do bet that way, so they were kept and seated among the training opponents:
+
+```bash
+uv run --group ml python -m holdem.rl.train probe v1 probe-v1-a 1      # a student of v1, saved (takes +174 ±8 from v1)
+uv run --group ml python -m holdem.rl.train probe v1 probe-v1-b 2      # a second one (takes +181 ±8)
+uv run --group ml python -m holdem.rl.train learn v1 big ppo vs=pro,pro,t,l,c,rl:probe-v1-a,rl:probe-v1-b name=v2
+uv run --group ml python -m holdem.rl.train report v2
+```
+
+`probe(..., keep=NAME)` saves the student with a record that says whose probe it is. v2 is v1 after 30 batches
+of 40,000 hands at that table (7 minutes); two seats in seven are a probe.
+
+| | Pro AIs | Tight bots | Loose bots | Passive bots | Worst table | Probe takes (two students) |
+|---|---|---|---|---|---|---|
+| v1 | +8 ±8 | +128 ±11 | +238 ±15 | +674 ±23 | +8 | +206, +207 |
+| v2 | −20 ±10 | +29 ±14 | +187 ±19 | +489 ±24 | **−20** | **−27, −10** |
+
+Playing alone against the two old students, and against Pro AIs (60,000 hands each):
+
+| | against probe a | against probe b | against Pro AIs | its check / call share there |
+|---|---|---|---|---|
+| v1 | −74 ±7 | −88 ±7 | +14 ±6 | 25% |
+| v2 | +447 ±13 | +498 ±12 | −21 ±7 | 35% |
+
+- **The hole that was found is closed.** The players that took 180 from v1 now lose about 450 to v2, and two new
+  students that study only v2 end up losing to it.
+- **That does not show v2 has no hole.** A new student of v2 ends its 30 batches folding 86% of its decisions: it
+  did not find a way in and retreated to giving up the blinds, the local optimum of step 6. So the probe has a
+  floor: a blank network with three minutes is a weak attacker, and "about zero" means "no hole this cheap", not
+  "hard to beat".
+- **It cost exam points, and one table is now lost.** v2 loses 20 to Pro AIs (v1 won 8) and wins far less from
+  tight bots (+29 against +128). It calls more (35% of its decisions against Pro AIs, v1 25%), which is what
+  defending against huge bets looks like when carried over to players who do not make them. The acceptance set
+  before the run was "probe clearly below 206 and the worst table not below zero": the first is met, the second is
+  not.
+- **The ruler moves by about 30 from run to run**: the same two seeds took 206 and 207 inside `report` and 174 and
+  181 when run as `probe` on their own (worker processes are numbered onward within one run, so their dice differ).
+
+## Step 12: stacks of any depth (`Table(stacks=...)`, `depths`)
+
+Until here every hand started with 100 big blinds for everybody, so no model ever began a hand short or deep, or
+against a stack unlike its own. At the web table chips carry over from hand to hand, so those spots come up all
+the time (the user's observation, together with the direction for what follows: make the environment as varied as
+the real game, in table size, opponents and stacks, and scale the training time).
+
+```text
+before:  every player, every hand: 100 bb
+now:     Table(opponents, stacks=(10, 300))   each player, each hand: its own stack between 10 and 300 bb,
+                                              drawn evenly on a log scale (10-20 as often as 100-200)
+```
+
+`Table(..., stacks=None)` deals exactly the hands it dealt before, so earlier numbers stand. `Collector` and
+`evaluate` pass `stacks` on. The state already carried the learner's stack and the largest stack it can be played
+for, so the network needed no change. Not yet used for training: this step only measures.
+
+```bash
+uv run --group ml python -m holdem.rl.train depths pro v1 v2
+```
+
+What each model wins at the mixed table of step 8 (60,000 hands per cell, bb/100), all of them trained at 100 only:
+
+| Stacks | Pro AI | v1 | v2 |
+|---|---|---|---|
+| 15 bb each | +0 ±2 | +38 ±2 | +35 ±3 |
+| 40 bb each | +13 ±3 | +107 ±5 | +79 ±6 |
+| 100 bb each | +22 ±6 | +209 ±10 | +169 ±12 |
+| 250 bb each | +68 ±10 | +356 ±19 | +238 ±23 |
+| 10 to 300, each player its own | +18 ±4 | +104 ±6 | +80 ±7 |
+
+- **Nothing breaks at depths they never saw.** All three keep winning from 15 to 250 big blinds and the order
+  stays the same. The stack inputs come from the Pro AI's training hands, where stacks did vary during a hand.
+- **The numbers grow with the stacks** simply because there is more to win per hand, so rows cannot be compared
+  with each other, only columns.
+- **What this cannot show** is how much is left on the table at 15 or 250: that needs a model trained with
+  varied stacks, compared cell by cell with these. That is the next step.
+
+## Step 13: training with varied stacks (one thing changed)
+
+`learn` and `train` take the stacks too (`stacks=10-300`; the record keeps it). The test changes one thing only:
+the recipe that made v1 (from the Pro AI, PPO, 30 batches of 40,000 hands at the mixed table), with every player's
+stack drawn between 10 and 300 big blinds each hand instead of 100 for all. Table sizes and opponents are drawn as
+before: 2 to 9 players, each seat on its own from Pro AI (two in five), tight, loose and passive bot.
+
+```bash
+uv run --group ml python -m holdem.rl.train learn pro big ppo vs=pro,pro,t,l,c stacks=10-300 name=v1-stacks
+uv run --group ml python -m holdem.rl.train depths v1-stacks
+```
+
+| Stacks at the mixed table | v1 (trained at 100) | v1-stacks (trained at 10 to 300) |
+|---|---|---|
+| 15 bb each | +38 ±2 | +39 ±3 |
+| 40 bb each | +107 ±5 | +96 ±5 |
+| 100 bb each | +209 ±10 | +218 ±10 |
+| 250 bb each | +356 ±19 | +301 ±18 |
+| 10 to 300, each player its own | +104 ±6 | +93 ±6 |
+
+The exam at 100 big blinds: +2 / +124 / +249 / +572 (v1: +8 / +128 / +238 / +674).
+
+- **No gain, at equal training time.** Every cell is within about two standard errors of v1's; where they differ
+  (250 big blinds, passive bots) v1 is ahead. Having seen short and deep stacks did not make the model better at
+  them than a model that never had.
+- **No harm at 100 either**, so varied stacks can stay switched on as part of a wider environment at no cost.
+- Read together with step 12: stack depth was a gap in what training covered, not in what the models could do.
+  The inputs already described the stacks well enough. What limits these models is elsewhere (who they train
+  against, step 11).
+
 ## Not done yet
 
-Closing the overbet hole (past probes and past versions among the training opponents, i.e. self-play with a pool), luck removal at all-ins, opponent profiles in the state, self-play. Open design
-questions are collected at the end of issue #23.
+Getting both numbers at once: a table where the probes are fewer or the Pro AIs more, several rounds of train, probe,
+add the probe (a pool), and a stronger probe (one that starts from a trained policy instead of a blank network).
+Then luck removal at all-ins, opponent profiles in the state, self-play with past versions. Open design questions
+are collected at the end of issue #23.
