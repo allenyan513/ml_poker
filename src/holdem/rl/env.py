@@ -21,24 +21,40 @@ import random
 from ..bots import RandomBot
 from ..clone.bot import OUTPUTS, CloneBot, allowed, encode, realize
 from ..game import Game
+from .notes import Notes, profile
 
 STACK, SB, BB = 200, 1, 2     # every hand starts at 100 big blinds, as in the arenas
 HERO = 0                      # the learner's seat; its position changes because the button is drawn every hand
 
 
 class Table:
-    def __init__(self, opponents, sizes=(2, 9), seed: int | None = None, stacks: tuple[float, float] | None = None):
+    def __init__(self, opponents, sizes=(2, 9), seed: int | None = None, stacks: tuple[float, float] | None = None,
+                 session: int | None = None, profiled: bool = False):
         """opponents(rng) -> one bot. sizes: fewest and most players at the table, drawn anew every hand.
         stacks: (fewest, most) big blinds a player starts a hand with, drawn anew for every player and every hand;
-        None = everyone has 100, as before."""
+        None = everyone has 100, as before.
+        session: how many hands the same players stay together before a new table is drawn (None = a new table
+        every hand, as before). During a session `notes` keeps a page on every seat (rl/notes.py), built from the
+        public actions of the hands played so far; a new table starts a new notebook.
+        profiled: add what the notebook says about the current opponents to every state (notes.profile, PROFILE
+        more numbers); needs a session."""
+        if profiled and not session:
+            raise ValueError("A profiled table needs sessions: nobody can be known after one hand.")
         self.opponents, self.sizes, self.stacks, self.rng = opponents, sizes, stacks, random.Random(seed)
+        self.session, self.left, self.notes, self.profiled = session, 0, None, profiled
         self.game = self.view = self.bots = None
 
     def reset(self) -> tuple[list[float], list[bool]]:
         """Deal a new hand and play it up to the learner's first decision. Returns (state, mask)."""
         while True:
-            n = self.rng.randint(*self.sizes)
-            self.bots = [None] + [self.opponents(self.rng) for _ in range(n - 1)]
+            if self.left > 0:                    # the session goes on: same players, same seats
+                n = len(self.bots)
+            else:
+                n = self.rng.randint(*self.sizes)
+                self.bots = [None] + [self.opponents(self.rng) for _ in range(n - 1)]
+                if self.session:
+                    self.left, self.notes = self.session, Notes(n)
+            self.left -= 1
             self.game = Game([str(i) for i in range(n)], stack=STACK, sb=SB, bb=BB, button=self.rng.randrange(n))
             if self.stacks:
                 self.game.stacks = [self._stack() for _ in range(n)]
@@ -47,6 +63,7 @@ class Table:
             self._others()
             if not self.game.hand_over:      # everyone folded to the learner's big blind: nothing to decide, deal again
                 return self._observe()
+            self._note()
 
     def step(self, cell: int) -> tuple[list[float] | None, list[bool] | None, float, bool]:
         """Play the learner's action, then the opponents until it is the learner's turn again or the hand is over.
@@ -54,6 +71,7 @@ class Table:
         self.game.apply(realize(self.view, cell, self.rng))
         self._others()
         if self.game.hand_over:
+            self._note()
             return None, None, self.game.result.deltas[HERO] / BB, True
         return (*self._observe(), 0.0, False)
 
@@ -62,6 +80,11 @@ class Table:
         lo, hi = self.stacks
         return round(BB * math.exp(self.rng.uniform(math.log(lo), math.log(hi))))
 
+    def _note(self) -> None:
+        """The hand is over: what everyone could see of it goes into the notebook."""
+        if self.notes:
+            self.notes.see(self.game.view(HERO).history, self.game.button, SB, BB)
+
     def _others(self) -> None:
         game = self.game
         while not game.hand_over and game.to_act != HERO:
@@ -69,7 +92,10 @@ class Table:
 
     def _observe(self) -> tuple[list[float], list[bool]]:
         self.view = self.game.view(HERO)      # the learner sees exactly what every bot sees: a View, no hidden cards
-        return encode(self.view), allowed(self.view)
+        state = encode(self.view)
+        if self.profiled:
+            state += profile(self.notes, self.view)
+        return state, allowed(self.view)
 
 
 def pros(rng: random.Random):

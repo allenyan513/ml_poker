@@ -261,3 +261,34 @@ def test_a_seats_table_follows_the_weights_and_the_batch_says_who_sat():
     rl.train(Policy.fresh(seed=2), iterations=2, hands=30, opponents=seats, say=lambda line: None, needs=needs)
     assert set(seats.weights) == {"l", "c"}                                  # the table was given weights
     assert all(score is not None for score in needs.scores.values())
+
+
+def test_a_larger_network_keeps_its_size_in_the_file(tmp_path):
+    from holdem.clone.bot import NUMBERS
+    from holdem.nets.reader import HoldemNet, sized
+    small, big = HoldemNet(OUTPUTS, NUMBERS), HoldemNet(OUTPUTS, NUMBERS, trunk=64, depth=4)
+    assert HoldemNet(OUTPUTS, NUMBERS, **sized({"width": 128, "dim": 32})).size == small.size     # files written before sizes were kept
+    assert len(big.both) == 9 and big.both[0].in_features == 128 + 64         # four layers and the output; the reader keeps its width
+    policy = Policy(big, seed=1)
+    policy.save("big", {}, folder=tmp_path)
+    again = Policy.load("big", seed=1, folder=tmp_path)
+    assert again.net.size == big.size
+    state, mask = Table(rl.Seats("c"), seed=1).reset()
+    assert torch.equal(again.probs(torch.tensor([state]), torch.tensor([mask])), policy.probs(torch.tensor([state]), torch.tensor([mask])))
+
+
+def test_a_widened_policy_plays_the_same_until_it_is_trained(tmp_path):
+    from holdem.rl.notes import PROFILE
+    env = Table(rl.Seats("l,c"), seed=1, session=20)
+    state, mask = env.reset()
+    old = Policy.fresh(seed=3)
+    before = old.probs(torch.tensor([state]), torch.tensor([mask]))
+    new = Policy(old.net, seed=3).widen()
+    assert new.profiled and not Policy.fresh().profiled
+    wide = torch.tensor([state + [0.7] * PROFILE])                     # whatever the notebook says: the new weights are zero
+    assert torch.equal(new.probs(wide, torch.tensor([mask])), before)
+    train(new, iterations=2, hands=40, opponents=rl.Seats("l,c"), say=lambda line: None, session=20)
+    assert float(new.net.bets[0].weight[:, -PROFILE:].abs().sum()) > 0          # training at a profiled table moved them
+    new.save("wide", {}, folder=tmp_path)
+    assert Policy.load("wide", folder=tmp_path).profiled
+    assert RLBot(new, seed=1).act(env.game.view(0)).kind in ("fold", "check", "call", "raise")     # as a bot: no notebook, zeros
