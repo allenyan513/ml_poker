@@ -51,15 +51,15 @@ def test_a_fixed_table_counts_a_repeated_player_once_per_deal():
     r = ring.session(table=ring.parse_table("random,c*3"), deals=40, seed=2, workers=1)
     assert set(r) == {"random", "c"} and r["random"]["deals"] == r["c"]["deals"] == 40
     assert r["random"]["mean"] + 3 * r["c"]["mean"] == pytest.approx(0, abs=1e-9)
-    assert ring.parse_table("clone:maniac, clone:pro*5") == ["clone:maniac"] + ["clone:pro"] * 5
+    assert ring.parse_table("t, clone*5") == ["t"] + ["clone"] * 5
     with pytest.raises(ValueError):
         ring.parse_table("c*x")
     with pytest.raises(ValueError):
         ring.session(("t", "l"), seats=3, deals=10, workers=1)
 
 
-def test_the_clone_characters_can_share_a_table():
-    r = ring.session(("clone:pro", "clone:maniac", "clone:station", "t"), seats=4, deals=6, seed=1, workers=1)
+def test_the_clone_and_the_rule_bots_can_share_a_table():
+    r = ring.session(("clone", "l", "c", "t"), seats=4, deals=6, seed=1, workers=1)
     assert len(r) == 4 and all(x["deals"] == 6 for x in r.values())
 
 

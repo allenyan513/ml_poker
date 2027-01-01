@@ -29,7 +29,7 @@ uv run python -m web.server     # the web table at http://localhost:8020
 | Rule bots: calling station, tight-aggressive, loose-aggressive | Equity against pot odds, three sets of parameters | 2 to 6 players | `uv run poker --bots tl` |
 | Blueprint AI | Tabular MCCFR on an abstracted game, 16 minutes on one core | Heads-up | `uv run poker --bots a` |
 | Network AI | Deep CFR on raw cards (PyTorch) | Heads-up | `uv run --group ml poker --bots n` |
-| Pro clones, five characters | Imitation of the public Pluribus-vs-professionals hands; runs without PyTorch | 2 to 6 players | `uv run poker --bots ppppp` |
+| Pro AI (a clone of professional players) | Imitation of the public Pluribus-vs-professionals hands; runs without PyTorch | 2 to 6 players | `uv run poker --bots ppppp` |
 
 Results heads-up on the real engine, 40,000 hands each with duplicate deals, in big blinds per 100 hands:
 
@@ -51,7 +51,8 @@ Each phase has its own page: the plan, the commands, the numbers, and what was t
 | [2. CFR on small games](docs/phase-2-cfr-on-small-games.md) | Kuhn and Leduc poker, exploitability, vanilla CFR | Done |
 | [3. A tabular AI](docs/phase-3-tabular-ai.md) | MCCFR, push/fold, betting and card abstraction, the blueprint, the arena | Done |
 | [4. Deep CFR](docs/phase-4-deep-cfr.md) | A network in place of the table, on raw cards | Done |
-| [5. Human-like opponents](docs/phase-5-human-like-opponents.md) | Cloning professionals, the clone in plain Python, five characters | In progress |
+| [5. Human-like opponents](docs/phase-5-human-like-opponents.md) | Cloning professionals, the clone in plain Python, a yardstick for full tables | In progress |
+| [6. Reinforcement learning](docs/phase-6-reinforcement-learning.md) | One network for 2 to 9 players that adapts to its opponents | In progress |
 
 The web table has its own page: [web/README.md](web/README.md).
 

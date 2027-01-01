@@ -20,7 +20,6 @@ import random
 from .agent import BlueprintBot, blueprint_path
 from .blueprint import load_strategy
 from .bots import STYLES, Bot, RandomBot
-from .clone import PERSONAS
 from .game import Game
 
 STACK, SB, BB = 200, 1, 2
@@ -34,10 +33,10 @@ def label(spec: str) -> str:
         return "Random"
     if spec == "net" or spec.startswith("net:"):
         return "Network" + (f" ({spec[4:]})" if spec[4:] else "")
-    if spec.startswith("clone:") and spec[6:] in PERSONAS:
-        return PERSONAS[spec[6:]].name
     if spec == "clone" or spec.startswith("clone:"):
         return "Pro clone" if spec == "clone" else f"Clone ({spec[6:]})"
+    if spec.startswith("rl:"):
+        return f"RL ({spec[3:]})"
     return "Blueprint" + (f" ({spec[3:]})" if spec.startswith("bp:") else "")
 
 
@@ -60,16 +59,16 @@ def make_bot(spec: str, seed: int):
     if spec == "net" or spec.startswith("net:"):
         from .deep.agent import NetBot, policy_path   # load PyTorch only when it is used: the other bots don't need it
         return NetBot.load(policy_path(spec[4:] or None), seed)
+    if spec.startswith("rl:"):
+        from .deep.rl import RLBot                   # a policy trained by reinforcement learning (data/models/rl-<NAME>.pt)
+        return RLBot.load(spec[3:], seed)
     if spec == "clone":
         from .clone import CloneBot                  # Phase 5: the shipped pro clone, plain Python
         return CloneBot.load(seed)
-    if spec.startswith("clone:") and spec[6:] in PERSONAS:
-        from .clone import CloneBot                  # the shipped clone leaning toward one character (clone.PERSONAS)
-        return CloneBot.load(seed, persona=spec[6:])
     if spec.startswith("clone:"):
         from .deep.clone import CloneBot             # one you trained yourself (data/models/clone-<WHO>.pt), needs PyTorch
         return CloneBot.load(spec[6:], seed)
-    raise ValueError(f"Unknown bot: {spec} (choose from c, t, l, random, bp, bp:NAME, net, net:NAME, clone, clone:WHO)")
+    raise ValueError(f"Unknown bot: {spec} (choose from c, t, l, random, bp, bp:NAME, net, net:NAME, clone, clone:WHO, rl:NAME)")
 
 
 def play(bots, holes, board, button: int) -> tuple[int, int]:

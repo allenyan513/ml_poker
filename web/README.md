@@ -34,13 +34,12 @@ that every local file the page refers to is in `dist/`).
   Easy) with a minus / count / plus stepper, one to five opponents in all; it opens heads-up against one Medium
   opponent. Who actually sits in each seat is drawn at random from that level's pool when the game starts. The table
   shows only the level under each bot's name; the characters are revealed in the results when the game ends.
-  - **Hard**: Solid pro, Rock, Gambler (pro clones), and heads-up also the Blueprint AI, which only knows heads-up play.
-  - **Medium**: Maniac (pro clone), Tight bot (rule bot).
-  - **Easy**: Calling station (pro clone), Loose bot, Passive bot (rule bots).
+  - **Hard**: the Pro AI (the clone of professional players), and heads-up also the Blueprint AI, which only knows heads-up play.
+  - **Medium**: Tight bot (rule bot).
+  - **Easy**: Loose bot, Passive bot (rule bots).
 
-  The levels are measured, not guessed: how many big blinds per 100 hands the Blueprint AI wins from each character
-  heads-up over 20,000 duplicate-deal hands (Hard up to 25, Medium up to 60, Easy more). Heads-up only: how they rank
-  at a six-player table has not been measured.
+  The levels are measured, not guessed: each rule bot alone at a table of Pro AIs, at 2 to 9 seats (`pnpm poker:ring`).
+  The Tight bot loses about 20 big blinds per 100 hands at every table size, the Loose and the Passive bot 35 to 120.
   Stack, blinds and the rebuy rule are folded under "Options"; its header shows what is set.
   Starting stack 50 / 100 / 200 bb (default 100), blinds 1/2, 5/10, 25/50 (default 1/2). The settings are saved in
   the browser and are still there next time.

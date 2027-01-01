@@ -42,6 +42,17 @@ def equity(hole: list[int], board: list[int], n_opp: int, iters: int, rng: rando
     return wins / iters
 
 
+def quick_equity(hole: list[int], board: list[int], n_opp: int, iters: int, rng: random.Random) -> float:
+    """equity() for players that are asked millions of times (the rule bots). Before the flop the answer is read from a
+    table (preflop.crowd: the 169 starting hands against 1 to 8 random hands) and the simulation's noise is drawn on top,
+    so a bot behaves as it did with `iters` simulations, borderline hands included, at none of the cost."""
+    if board or not 1 <= n_opp <= 8:
+        return equity(hole, board, n_opp, iters, rng)
+    from .preflop import INDEX, crowd, hand_class
+    eq = crowd()[INDEX[hand_class(*hole)]][n_opp - 1]
+    return min(max(rng.gauss(eq, (eq * (1 - eq) / iters) ** 0.5), 0.0), 1.0)
+
+
 def strength(eq: float, n_opp: int) -> float:
     """Put multiway equity on the same yardstick as heads-up: an average hand is 0.5.
 

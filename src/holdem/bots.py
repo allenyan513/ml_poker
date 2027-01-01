@@ -9,7 +9,7 @@ import random
 from dataclasses import dataclass
 
 from .game import CALL, CHECK, FOLD, PREFLOP, RAISE, Action, View
-from .odds import equity, strength
+from .odds import quick_equity, strength
 
 
 @dataclass(frozen=True)
@@ -44,7 +44,7 @@ class Bot:
     def act(self, view: View) -> Action:
         st, rng, lg = self.style, self.rng, view.legal
         n_opp = view.opponents
-        eq = equity(list(view.hole), list(view.board), n_opp, self.iters, rng)
+        eq = quick_equity(list(view.hole), list(view.board), n_opp, self.iters, rng)
         s = strength(eq, n_opp)
         pot, call = view.pot, lg.call
         raises = sum(1 for street, _, kind, _ in view.history

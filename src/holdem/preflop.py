@@ -118,16 +118,55 @@ def load(path: Path = TABLE) -> tuple[list[list[float]], list[list[int]]]:
     return equity, deals
 
 
+# ---- Against several random hands: what the rule bots need before the flop ----
+
+CROWD = Path(__file__).parent / "data" / "preflop_crowd.json"
+MOST = 8                                 # at most eight opponents (a nine-player table)
+
+
+def _crowd_job(args) -> list[int]:
+    from .odds import equity
+    i, samples, seed = args
+    rng = random.Random(seed * 1000 + i)
+    hands = combos(CLASSES[i])
+    per = -(-samples // len(hands))
+    return [round(sum(equity(list(h), [], n, per, rng) for h in hands) / len(hands) * 10000) for n in range(1, MOST + 1)]
+
+
+def build_crowd(samples: int = 100_000, seed: int = 1, workers: int | None = None, path: Path = CROWD) -> None:
+    """Equity of each of the 169 classes against 1 to 8 random hands, five board cards to come. Units of 1/10000."""
+    from multiprocessing import Pool
+
+    with Pool(workers) as pool:
+        rows = pool.map(_crowd_job, [(i, samples, seed) for i in range(169)], chunksize=1)
+    path.write_text(json.dumps({"samples": samples, "seed": seed, "classes": CLASSES, "equity": rows},
+                               separators=(",", ":")), encoding="utf-8")
+
+
+@lru_cache(maxsize=1)
+def crowd(path: Path = CROWD) -> list[list[float]]:
+    """crowd()[class index][opponents - 1] = equity of that class against that many random hands."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["classes"] == CLASSES
+    return [[v / 10000 for v in row] for row in raw["equity"]]
+
+
 def main(argv=None) -> None:
     import argparse
     import time
 
     parser = argparse.ArgumentParser(prog="preflop", description="Equity table for the 169 classes of preflop starting hands")
     parser.add_argument("--build", action="store_true", help="rebuild the whole table with Monte Carlo")
+    parser.add_argument("--crowd", action="store_true", help="rebuild the table against 1 to 8 random hands (what the rule bots use)")
     parser.add_argument("--samples", type=int, default=100_000, help="simulations per pair (default 100,000)")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("hands", nargs="*", help="two classes, e.g. AKs QQ: look up their equity against each other")
     args = parser.parse_args(argv)
+    if args.crowd:
+        started = time.time()
+        build_crowd(args.samples, args.seed)
+        print(f"Done in {time.time() - started:.0f} s: {CROWD}")
+        return
     if args.build:
         started = time.time()
         build(args.samples, args.seed)

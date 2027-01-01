@@ -173,40 +173,12 @@ def forward(w: dict, row: list[float]) -> list[float]:
     return _layer(w["both"][-1], x, relu=False)
 
 
-def choose(scores: list[float], mask: list[bool], bias: list[float] | None = None) -> list[float]:
-    """Scores -> probabilities over the legal cells (softmax); illegal cells get 0. A persona's bias is added to the scores first."""
-    if bias:
-        scores = [s + b for s, b in zip(scores, bias)]
+def choose(scores: list[float], mask: list[bool]) -> list[float]:
+    """Scores -> probabilities over the legal cells (softmax); illegal cells get 0."""
     top = max(s for s, ok in zip(scores, mask) if ok)
     raw = [math.exp(s - top) if ok else 0.0 for s, ok in zip(scores, mask)]
     total = sum(raw)
     return [v / total for v in raw]
-
-
-# ---- Characters ----
-#
-# One network, several characters. The network's scores say what the professionals would do; a persona adds a fixed
-# number to some scores before the dice are rolled. +1 on a score makes that action e (2.7) times more likely against
-# the others, whatever the cards. So the judgement (which hands, which spots) is still the professionals', and the
-# persona only leans it: looser, tighter, more passive, bigger. The numbers are hand-set, not learned from anyone;
-# they were tuned with the style yardstick (`clone --personas`) until each character's numbers looked like its name.
-
-class Persona:
-    def __init__(self, key: str, name: str, about: str, fold: float = 0.0, call: float = 0.0, raises: float = 0.0,
-                 big: float = 0.0, allin: float = 0.0, top: float = TOP):
-        self.key, self.name, self.about, self.top = key, name, about, top
-        sizes = len(BORDERS) + 1
-        tilt = [big * (2 * k / (sizes - 1) - 1) for k in range(sizes)]      # -big on the smallest size class ... +big on the largest
-        self.bias = [fold, call, *[raises + t for t in tilt], raises + allin]
-
-
-PERSONAS = {p.key: p for p in (
-    Persona("pro", "Solid pro", "Plays like the professionals it copied"),
-    Persona("maniac", "Maniac", "Raises far too often and far too big", fold=-2.0, raises=2.0, big=3.0, allin=1.0, top=8.0),
-    Persona("station", "Calling station", "Hates folding, rarely raises", fold=-3.0, call=2.0, raises=-1.0),
-    Persona("rock", "Rock", "Folds almost everything and waits for a big hand", fold=2.0, raises=-0.3),
-    Persona("gambler", "Gambler", "Plays a normal range but bets huge", big=4.5, allin=1.5, top=8.0),
-)}
 
 
 # ---- At the table ----
@@ -232,21 +204,20 @@ class CloneBot:
 
     name = "Pro clone"
 
-    def __init__(self, weights: dict, seed: int | float | None = None, persona: str = "pro"):
+    def __init__(self, weights: dict, seed: int | float | None = None):
         self.weights, self.rng = weights, random.Random(seed)
         self.who = weights["meta"]["who"]
-        self.persona = PERSONAS[persona]
 
     @classmethod
-    def load(cls, seed=None, path: Path | None = None, persona: str = "pro") -> "CloneBot":
+    def load(cls, seed=None, path: Path | None = None) -> "CloneBot":
         path = path or shipped_path()
         if path not in _LOADED:
             _LOADED[path] = read(path)
-        return cls(_LOADED[path], seed, persona)
+        return cls(_LOADED[path], seed)
 
     def probs(self, view: View) -> list[float]:
-        return choose(forward(self.weights, encode(view)), allowed(view), self.persona.bias)
+        return choose(forward(self.weights, encode(view)), allowed(view))
 
     def act(self, view: View) -> Action:
         cell = self.rng.choices(range(OUTPUTS), self.probs(view))[0]
-        return realize(view, cell, self.rng, self.persona.top)
+        return realize(view, cell, self.rng)
