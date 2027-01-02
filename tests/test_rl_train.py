@@ -10,6 +10,7 @@ from holdem.bots import RandomBot  # noqa: E402
 from holdem.clone.bot import OUTPUTS  # noqa: E402
 from holdem.rl.train import Batch, Collector, Critic, Policy, RLBot, collect, evaluate, ppo, reinforce, train  # noqa: E402
 from holdem.rl.env import Table  # noqa: E402
+from holdem.rl import train as rl  # noqa: E402
 
 
 def randoms(rng):
@@ -208,3 +209,129 @@ def test_training_can_use_stacks_of_any_depth():
     finally:
         patch.undo()
     assert len(curve) == 1 and len(seen) > 30                    # many different stacks, not one
+
+
+def test_groups_of_seats_keep_their_share_however_long_they_are():
+    from holdem.rl import train as rl
+    seats = rl.Seats("t|l,c,c,c")
+    kinds = [rl.random.Random(i).choice(rl.random.Random(i).choice(seats.groups)) for i in range(400)]
+    assert 0.4 < kinds.count("t") / 400 < 0.6                      # one of five kinds, but half the seats
+    assert rl.Seats("t,l").groups == (("t", "l"),)                 # the old spelling is one group
+
+
+def test_a_round_saves_a_version_and_its_probe_and_the_pool_grows(tmp_path, monkeypatch):
+    from holdem.rl import train as rl
+    monkeypatch.setattr(rl, "models_dir", lambda: tmp_path)
+    monkeypatch.setattr(rl, "exam", lambda policy: {"Pro AIs": (1.0, 2.0)})
+    Policy.fresh(seed=1).save("v1")
+    Policy.fresh(seed=2).save("side")                               # not numbered, not a probe: stays out of the pool
+    RLBot._loaded.clear()
+    assert rl.pool() == f"{rl.MIXED}|{rl.MIXED}|rl:v1"
+    result = rl.round_("v1", batches=1, hands=30, test=30, workers=0)
+    assert result["name"] == "v2" and result["table"] == f"{rl.MIXED}|{rl.MIXED}|rl:v1"
+    assert rl.models()["v2"]["parent"] == "v1" and rl.models()["probe-v2"]["probe of"] == "v2"
+    assert rl.pool() == f"{rl.MIXED}|{rl.MIXED}|rl:v1,rl:v2|rl:probe-v2"
+    assert rl.round_("v2", batches=1, hands=30, test=30, workers=0)["name"] == "v3"
+    RLBot._loaded.clear()
+
+
+def test_seats_by_need_give_fewer_seats_to_those_the_learner_wins_from():
+    needs = rl.Needs(("t", "l", "c"))
+    assert needs.weights() == {"t": 1.0, "l": 1.0, "c": 1.0}                   # nothing seen yet: equal seats
+    batch = rl.Batch(*(torch.zeros(0) for _ in range(5)), torch.tensor([2.0, 2.0, -1.0, 9.0]),
+                     [("t", "l"), ("t",), ("l", "l"), ("c",)])
+    needs.see(batch)
+    assert needs.scores == {"t": 200.0, "l": 50.0, "c": 900.0}                 # bb/100 in the hands where that kind sat
+    weights = needs.weights()
+    assert weights["t"] == 0.25 and weights["c"] == 0.05 and 0.7 < weights["l"] < 0.71     # halves per 100 won; never below the floor
+    needs.see(rl.Batch(*(torch.zeros(0) for _ in range(5)), torch.tensor([-3.0]), [("t",)]))
+    assert needs.scores["t"] == -50.0 and needs.weights()["t"] == 1.0          # averaged with the batch before; losing = full weight
+    assert needs.scores["c"] == 900.0                                          # not seated this batch: unchanged
+
+
+def test_a_seats_table_follows_the_weights_and_the_batch_says_who_sat():
+    seats = rl.Seats("t,l|c")
+    seats.weights = {"t": 0.0, "l": 1.0, "c": 3.0}
+    rng = random.Random(1)
+    drawn = [seats(rng).kind for _ in range(400)]
+    assert "t" not in drawn and 250 < drawn.count("c") < 350
+    seats, needs = rl.Seats("l,c"), rl.Needs(("l", "c"))
+    batch = collect(Policy.fresh(seed=2), Table(seats, seed=1), hands=30)
+    assert len(batch.seated) == 30 and all(kind in ("l", "c") for kinds in batch.seated for kind in kinds)
+    rl.train(Policy.fresh(seed=2), iterations=2, hands=30, opponents=seats, say=lambda line: None, needs=needs)
+    assert set(seats.weights) == {"l", "c"}                                  # the table was given weights
+    assert all(score is not None for score in needs.scores.values())
+
+
+def test_a_larger_network_keeps_its_size_in_the_file(tmp_path):
+    from holdem.clone.bot import NUMBERS
+    from holdem.nets.reader import HoldemNet, sized
+    small, big = HoldemNet(OUTPUTS, NUMBERS), HoldemNet(OUTPUTS, NUMBERS, trunk=64, depth=4)
+    assert HoldemNet(OUTPUTS, NUMBERS, **sized({"width": 128, "dim": 32})).size == small.size     # files written before sizes were kept
+    assert len(big.both) == 9 and big.both[0].in_features == 128 + 64         # four layers and the output; the reader keeps its width
+    policy = Policy(big, seed=1)
+    policy.save("big", {}, folder=tmp_path)
+    again = Policy.load("big", seed=1, folder=tmp_path)
+    assert again.net.size == big.size
+    state, mask = Table(rl.Seats("c"), seed=1).reset()
+    assert torch.equal(again.probs(torch.tensor([state]), torch.tensor([mask])), policy.probs(torch.tensor([state]), torch.tensor([mask])))
+
+
+def test_a_widened_policy_plays_the_same_until_it_is_trained(tmp_path):
+    from holdem.rl.notes import PROFILE
+    env = Table(rl.Seats("l,c"), seed=1, session=20)
+    state, mask = env.reset()
+    old = Policy.fresh(seed=3)
+    before = old.probs(torch.tensor([state]), torch.tensor([mask]))
+    new = Policy(old.net, seed=3).widen()
+    assert new.profiled and not Policy.fresh().profiled
+    wide = torch.tensor([state + [0.7] * PROFILE])                     # whatever the notebook says: the new weights are zero
+    assert torch.equal(new.probs(wide, torch.tensor([mask])), before)
+    train(new, iterations=2, hands=40, opponents=rl.Seats("l,c"), say=lambda line: None, session=20)
+    assert float(new.net.bets[0].weight[:, -PROFILE:].abs().sum()) > 0          # training at a profiled table moved them
+    new.save("wide", {}, folder=tmp_path)
+    assert Policy.load("wide", folder=tmp_path).profiled
+    assert RLBot(new, seed=1).act(env.game.view(0)).kind in ("fold", "check", "call", "raise")     # as a bot: no notebook, zeros
+
+
+def test_the_same_question_deals_the_same_hands_whatever_process_plays_them():
+    from holdem.rl.env import randoms as importable
+    policy, batches = Policy.fresh(seed=1), []
+    for workers in (2, 2, 3):
+        collector = Collector(importable, seed=5, workers=workers)
+        try:
+            batches.append((collector.collect(policy, 60).rewards, collector.collect(policy, 60).rewards))
+        finally:
+            collector.close()
+    (first, second), (again, _), (other, _) = batches
+    assert torch.equal(first, again)                                    # a new collector, new processes: the very same hands
+    assert not torch.equal(first, second)                               # the next batch of one collector is new hands
+    assert len(other) == 60 and not torch.equal(first, other)           # the number of workers is part of the question
+
+
+def test_the_panel_grades_by_the_worst_group_and_its_held_out_players_never_train(tmp_path, monkeypatch):
+    monkeypatch.setattr(rl, "models_dir", lambda: tmp_path)
+    for name, record in (("v1", {}), ("probe-v1-a", {"probe of": "v1"}), ("probe-v1-b", {"probe of": "v1"})):
+        Policy.fresh(seed=1).save(name, record)
+    assert "rl:probe-v1-a" in rl.pool() and "rl:probe-v1-b" not in rl.pool()
+    assert all(kind in {k for _, spec in rl.PANEL for k in rl.Seats(spec).kinds} for kind in rl.HELD_OUT)
+    assert rl.grade({"a": (12.0, 3.0), "b": (-40.0, 5.0), "c": (300.0, 9.0)}) == ("b", -40.0)
+    assert [name for name, _ in rl.PANEL if name.endswith("*")] == ["Probe B *", "Unseen *"]
+
+
+def test_a_point_of_the_curve_is_measured_once_and_counts_the_ancestors_hands(tmp_path):
+    policy = Policy.fresh(seed=1)
+    policy.save("v1", {"parent": "pro", "batches": 30, "hands": 40_000}, folder=tmp_path)
+    policy.save("v2", {"parent": "v1", "batches": 30, "hands": 40_000}, folder=tmp_path)
+    assert rl.lineage("v2", tmp_path) == ["v1", "v2"]
+    assert rl.trained("v2", tmp_path) == 2_400_000
+    calls = []
+
+    def ruler(policy):
+        calls.append(1)
+        return {"Pro AIs": (12.0, 2.0), "v1": (-5.0, 3.0)}
+
+    point = rl.measure("v2", tmp_path, ruler)
+    assert (point["score"], point["worst"], point["hands"]) == (-5.0, "v1", 2_400_000)
+    assert rl.measure("v2", tmp_path, ruler) == point and len(calls) == 1      # read from curve.json the second time
+    assert [p["name"] for p in rl.read_curve(tmp_path)] == ["v2"]

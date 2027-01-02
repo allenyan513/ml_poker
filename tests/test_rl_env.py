@@ -2,6 +2,8 @@
 
 import random
 
+import pytest
+
 from holdem.bots import RandomBot
 from holdem.clone.bot import NUMBERS, OUTPUTS
 from holdem.rl.env import BB, HERO, Table
@@ -57,3 +59,65 @@ def test_stacks_can_be_drawn_per_player_and_hand_and_the_default_is_unchanged():
     assert 10 <= min(seen) < 14 and 220 < max(seen) <= 300
     short = sum(1 for s in seen if s < 55) / len(seen)
     assert 0.4 < short < 0.6                                                             # even on a log scale: half below sqrt(10 * 300)
+
+
+def test_a_session_keeps_the_same_players_and_a_notebook_on_them():
+    made = []
+
+    def opponents(rng):
+        made.append(RandomBot(seed=rng.random()))
+        return made[-1]
+
+    env, rng = Table(opponents, sizes=(4, 4), seed=2, session=5), random.Random(1)
+    tables = []
+    for hand in range(10):
+        _, mask = env.reset()
+        tables.append(tuple(map(id, env.bots[1:])))
+        done = False
+        while not done:
+            _, mask, _, done = env.step(rng.choice([c for c in range(OUTPUTS) if mask[c]]))
+        if hand == 4:
+            first = env.notes
+            assert first.pages[1].hands >= 5                    # hands nobody let the learner act in are noted too
+    assert len(made) == 6 and len(set(tables[:5])) == 1 and tables[5] != tables[0]     # two tables of three opponents
+    assert env.notes is not first and len(env.notes.pages) == 4                        # a new table, a new notebook
+    assert Table(opponents, seed=2).notes is None                                      # without sessions: no notebook
+
+
+def test_a_page_counts_what_the_player_did():
+    from holdem.rl.notes import Notes
+    notes = Notes(3)                                    # button 0, small blind 1 (1 chip), big blind 2 (2 chips)
+    notes.see(((0, 0, "raise", 6), (0, 1, "fold", 1), (0, 2, "call", 6),               # pot 13 before the flop
+               (1, 2, "check", 0), (1, 0, "raise", 30), (1, 2, "fold", 0)), button=0, sb=1, bb=2)
+    a, b, c = (page.rates() for page in notes.pages)
+    assert (a["vpip"], a["pfr"], a["big"]) == (1.0, 1.0, 0.5)           # raised twice; 30 into 13 is larger than the pot
+    assert (b["vpip"], b["folds"]) == (0.0, 0.0)                        # folding before the flop is not "folding to a bet"
+    assert (c["vpip"], c["pfr"], c["folds"]) == (1.0, 0.0, 1.0)         # called, then folded to the one bet it faced
+    notes.see(((0, 0, "fold", 0), (0, 1, "call", 2), (0, 2, "check", 2)), button=0, sb=1, bb=2)
+    assert notes.pages[0].rates()["vpip"] == 0.5 and notes.pages[0].hands == 2
+    assert notes.pages[2].rates()["vpip"] == 0.5                        # checking the big blind is not putting chips in by choice
+
+
+def test_a_profiled_table_adds_the_pages_of_the_current_opponents():
+    from holdem.rl.notes import PROFILE, Notes, profile
+    from types import SimpleNamespace
+    with pytest.raises(ValueError):
+        Table(randoms, profiled=True)                                   # nobody can be known after one hand
+    env, rng = Table(randoms, sizes=(3, 3), seed=4, session=50, profiled=True), random.Random(1)
+    rows = []
+    for _ in range(30):
+        state, mask = env.reset()
+        done = False
+        while not done:
+            rows.append(state)
+            state, mask, _, done = env.step(rng.choice([c for c in range(OUTPUTS) if mask[c]]))
+    assert all(len(state) == 7 + NUMBERS + PROFILE for state in rows)
+    assert rows[0][-1] == 0.0 and rows[-1][-1] > 0.5                    # trust: nothing seen at first, 0.5 after 20 hands
+
+    notes = Notes(3)
+    for _ in range(20):
+        notes.see(((0, 0, "raise", 6), (0, 1, "fold", 1), (0, 2, "call", 6)), button=0, sb=1, bb=2)
+    view = SimpleNamespace(seat=2, in_hand=(True, True, True), history=((0, 0, "raise", 6),))
+    assert profile(notes, view) == [1.0, 1.0, 0.0, 0.0, 0.5,  0.0, 0.0, 0.0, 0.0, 0.5]     # the raiser's page, then the other player's
+    quiet = SimpleNamespace(seat=2, in_hand=(True, False, True), history=())
+    assert profile(notes, quiet) == [0.0] * 5 + [1.0, 1.0, 0.0, 0.0, 0.5]                    # nobody has bet: the first page is empty
