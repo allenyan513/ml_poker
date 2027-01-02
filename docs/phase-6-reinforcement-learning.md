@@ -746,6 +746,133 @@ the average page of the other players blurs a table with one probe in it.
 
 The runs are saved locally as `plain-1`, `prof-1`, `v1plain-1`, `v1prof-1` and their `-2` twins.
 
+## Step 19: a ruler that does not move (`panel`)
+
+The exam has four tables of bots, and the probe trains a new student every time and moves by 30 between runs. To
+compare models, and later to draw a curve over training time, one number is needed that is the same every time
+it is measured.
+
+**Dealing no longer depends on the process.** A worker used to seed its table from its process number, which
+counts up during a run, so the same test dealt other cards at another moment. Now every share of a batch carries
+its own seed and makes its table from it:
+
+```python
+seeds = [(self.seed * 1_000_003 + self.calls) * 1000 + piece for piece in range(self.workers)]
+...
+return collect(Policy(net, seed), Table(opponents, sizes, seed, stacks, session, profiled), hands)
+```
+
+A new collector asked the same question deals the very same hands (tested). Training runs started from now on use
+other dice than before; nothing measured earlier is changed by that.
+
+**The panel.** `panel(policy)` seats the learner alone among each of eight groups of saved opponents, tables of 2
+to 9, every stack 10 to 300 big blinds, 100,000 hands a group. `grade(result)` is the worst group: the model's
+score. `python -m holdem.rl.train panel v1 v2 ...` prints a line per model (five minutes each).
+
+| group        | who                                                      | at training tables |
+| ------------ | -------------------------------------------------------- | ------------------ |
+| Pro AIs      | `pro`                                                    | yes                |
+| Tight bots   | `t`                                                      | yes                |
+| Loose bots   | `l`                                                      | yes                |
+| Passive bots | `c`                                                      | yes                |
+| v1           | `rl:v1`                                                  | yes                |
+| Probe A      | `rl:probe-v1-a`                                          | yes                |
+| Probe B \*   | `rl:probe-v1-b`                                          | never              |
+| Unseen \*    | `clone:pluribus`, `rl:v1-vs-v1`                          | never              |
+
+The last two are held out (`HELD_OUT`; `pool()` leaves them out, and `Seats` learned the kind `clone:<who>`):
+a model can learn the first six by heart, and these show whether what it learned carries over.
+
+| model  | Pro AIs | Tight | Loose | Passive | v1  | Probe A | Probe B \* | Unseen \* | score | worst group |
+| ------ | ------- | ----- | ----- | ------- | --- | ------- | ---------- | --------- | ----- | ----------- |
+| Pro AI | −4      | +8    | +11   | +50     | −11 | −14     | −17        | −23       | −23   | Unseen      |
+| v1     | +12     | +64   | +94   | +302    | −2  | −80     | −83        | −27       | −83   | Probe B     |
+| small1 | +14     | +65   | +104  | +318    | −7  | −51     | −52        | −27       | −52   | Probe B     |
+| big1   | +17     | +69   | +95   | +300    | +8  | −59     | −60        | −20       | −60   | Probe B     |
+| v2     | +12     | +21   | +105  | +219    | −19 | +219    | +240       | +15       | −19   | v1          |
+| v5     | +47     | −21   | +11   | +272    | −10 | +651    | +797       | +187      | −21   | Tight bots  |
+| v8     | +38     | +17   | +89   | +239    | +13 | +324    | +397       | +86       | +13   | v1          |
+
+(±2 to ±12. v1 was measured twice: the two lines are identical.)
+
+- **It repeats.** Same model, same eight numbers.
+- **It changes the verdict on step 15.** There v8 looked level with v1 or a little below, judged by the four bot
+  tables at 100 big blinds. Here v1 is last (anyone who overbets takes 80 from it) and v8 is the only model that
+  wins from every group: it gave up points against the tight and passive bots (+17 and +239 where v1 has +64 and
+  +302) and gained against the Pro AI (+38 from +12), against v1 itself, and against everything it had not seen.
+  Three rounds of seats by need took the score from −83 to +13.
+- **The held-out groups agree with the seen ones.** Probe B follows Probe A for every model, and the unseen
+  styles rank the models as the rest does, so the gains are not the six training groups learned by heart.
+- **The worst group is a hard judge.** v5, which step 14 showed to be lopsided (+797 from one probe, −21 from
+  tight bots), still scores above v1, because v1's hole is deeper than any of v5's. The line of eight numbers
+  has to be read with the score.
+- The network-size answer of step 16 stands: small1 −52, big1 −60.
+
+What it does not measure: holes nobody has found yet (a fresh probe, kept for milestones), the luck of a single
+training run, and play against people.
+
+## Step 20: a first long run, measured as it goes (`long`, `curve`)
+
+Question: does the score go up when the same method simply runs longer? Nothing about the method changes:
+a round is step 15's round (1.2 million hands at the pool, seats by need, stacks 10 to 300, then a probe of the
+new version joins the pool). What is new is the bookkeeping.
+
+```python
+def long(start, count):
+    for name in lineage(start): measure(name)      # the versions it came from are the curve's first points
+    for _ in range(count):
+        start = round_(start)["name"]              # train, save the next version, probe it
+        measure(start)                             # the panel, written to data/models/rl/curve.json at once
+```
+
+`measure(name)` runs the panel once per model and keeps the point (training hands behind the model with its
+ancestors', the eight groups, the score); `python -m holdem.rl.train long v8 4` runs it and
+`python -m holdem.rl.train curve` prints the points, also while a run is going.
+
+Four rounds from v8 (a trial of the procedure before a longer run). Columns as in step 19; * = never at a
+training table.
+
+| model | hands | Pro AIs | Tight | Loose | Passive | v1 | Probe A | Probe B * | Unseen * | score |
+|---|---|---|---|---|---|---|---|---|---|---|
+| v1 | 1.2M | +12 | +64 | +94 | +302 | -2 | -80 | -83 | -27 | **-83** |
+| v6 | 2.4M | +15 | +14 | +98 | +214 | -6 | +229 | +248 | +29 | **-6** |
+| v7 | 3.6M | +22 | +14 | +113 | +220 | +5 | +308 | +345 | +63 | **+5** |
+| v8 | 4.8M | +38 | +17 | +90 | +239 | +13 | +324 | +397 | +86 | **+13** |
+| v9 | 6.0M | +36 | +24 | +102 | +253 | +21 | +293 | +335 | +72 | **+21** |
+| v10 | 7.2M | +39 | +23 | +103 | +259 | +18 | +247 | +297 | +65 | **+18** |
+| v11 | 8.4M | +38 | +25 | +104 | +264 | +33 | +232 | +264 | +72 | **+25** |
+| v12 | 9.6M | +48 | +13 | +105 | +260 | +29 | +242 | +272 | +90 | **+13** |
+
+```text
+ score
+  +25 |                         v11
+  +21 |               v9
+  +18 |                    v10
+  +13 |          v8                  v12
+   +5 |     v7
+   -6 | v6
+      +------------------------------------ training hands
+       2.4M  3.6M  4.8M  6.0M  7.2M  8.4M  9.6M
+```
+
+What it shows:
+
+- The procedure works: each point is on disk as soon as it is measured, and the whole run needed no attention.
+- Up to v11 the score climbs (-6, +5, +13, +21, +18, +25); v12 falls back to +13. The fall is one group, the
+  tight bots (+25 to +13, each ±5), while v12 is the best so far against the Pro AIs (+48) and the unseen
+  players (+90). With the worst group deciding, one group's wobble is the score's wobble: about ±10 from round
+  to round, so four rounds cannot tell a rise from a plateau.
+- The limiting group changed. For six versions it was v1; against v1 the line went from -6 to about +30, and
+  from v11 on the tight bots are the worst group. Seats by need did what it is for.
+- The held-out groups move with the seen ones (Probe B follows Probe A, Unseen rises with the Pro AIs), so the
+  gain is not memorized sparring partners.
+- The takings from the probes fall (Probe A +324 to +242) as their seats go to others; they stay far above
+  everything else.
+- A round took 23 minutes, not the 15 planned: the pool is longer, so training and the probe are slower.
+
+Not answered yet: whether the score keeps rising over a run several times this long, and whether the tight
+bots' number is a limit of the method (it was +64 for v1) or noise.
+
 ## Not done yet
 
 A sharper score per opponent, sounder probes, and a stronger probe as a ruler (the blank one gives up

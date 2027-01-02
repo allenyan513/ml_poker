@@ -35,12 +35,14 @@ little less likely. One small change to the network per batch, then play again w
     uv run --group ml python -m holdem.rl.train probe v1 probe-v1-a 1  # keep a student that studied only v1, to seat it later as rl:probe-v1-a
     uv run --group ml python -m holdem.rl.train depths pro v1          # the same models at 15, 40, 100, 250 big blinds and at mixed stacks
     uv run --group ml python -m holdem.rl.train rounds v1 3            # three rounds of train, save, probe; the pool grows by two each round
+    uv run --group ml python -m holdem.rl.train long v8 4              # rounds measured with the panel as they go; `curve` prints the points
     uv run --group ml python -m holdem.rl.train report pro v1          # the two numbers a model is judged by: exam and probe
 """
 
 from __future__ import annotations
 
 import copy
+import json
 import math
 import multiprocessing
 import os
@@ -228,15 +230,20 @@ class Seats:
         self.kinds = tuple(dict.fromkeys(kind for group in self.groups for kind in group))     # each kind once, in order
         self.weights = None
         for kind in self.kinds:
-            if kind not in MAKERS and not kind.startswith("rl:"):
-                raise ValueError(f"Unknown opponent {kind!r}: use pro, t, l, c or rl:<name>.")
+            if kind not in MAKERS and not kind.startswith(("rl:", "clone:")):
+                raise ValueError(f"Unknown opponent {kind!r}: use pro, t, l, c, rl:<name> or clone:<who>.")
 
     def __call__(self, rng: random.Random):
         if self.weights:
             kind = rng.choices(self.kinds, [self.weights[k] for k in self.kinds])[0]
         else:
             kind = rng.choice(rng.choice(self.groups))
-        bot = RLBot.load(kind[3:], rng.random()) if kind.startswith("rl:") else MAKERS[kind](rng)
+        if kind.startswith("rl:"):
+            bot = RLBot.load(kind[3:], rng.random())
+        elif kind.startswith("clone:"):                  # another trained clone, e.g. clone:pluribus
+            bot = CloneBot.load(kind[6:], rng.random())
+        else:
+            bot = MAKERS[kind](rng)
         bot.kind = kind
         return bot
 
@@ -276,6 +283,36 @@ def exam(policy: Policy, hands: int = 30_000, seed: int = 7, workers: int | None
     """The learner alone among each kind of opponent, tables of 2 to 9. Returns {name: (bb/100, standard error)}."""
     workers = workers or max(1, (os.cpu_count() or 2) - 1)
     return {name: evaluate(policy, hands, seed, opponents, workers=workers, session=session) for name, opponents in EXAM}
+
+
+# The ruler: eight groups of saved opponents that never change. The last two never sit at a training table.
+PANEL = (("Pro AIs", "pro"), ("Tight bots", "t"), ("Loose bots", "l"), ("Passive bots", "c"), ("v1", "rl:v1"),
+         ("Probe A", "rl:probe-v1-a"), ("Probe B *", "rl:probe-v1-b"), ("Unseen *", "clone:pluribus,rl:v1-vs-v1"))
+HELD_OUT = ("rl:probe-v1-b", "clone:pluribus", "rl:v1-vs-v1")
+
+
+def panel(policy: Policy, hands: int = 100_000, seed: int = 11, stacks=(10, 300), workers: int | None = None) -> dict:
+    """The learner alone among each group of PANEL: tables of 2 to 9, every stack 10 to 300 big blinds, always the
+    same deals. Returns {group: (bb/100, standard error)}; a model's score is its worst group (see grade)."""
+    workers = max(1, (os.cpu_count() or 2) - 1) if workers is None else workers
+    session = 100 if policy.profiled else None            # a network that reads the notebook needs one to be kept
+    return {name: evaluate(policy, hands, seed, Seats(spec), workers=workers, stacks=stacks, session=session)
+            for name, spec in PANEL}
+
+
+def grade(result: dict) -> tuple[str, float]:
+    """(the worst group, what the model won there): the one number a model is judged by."""
+    worst = min(result, key=lambda name: result[name][0])
+    return worst, result[worst][0]
+
+
+def show_panel(names: list[str]) -> None:
+    """panel NAME ...: every model at the eight groups (pro = the Pro AI). * = never seen in training."""
+    print(f"{'model':12s}" + "".join(f"{name:>14s}" for name, _ in PANEL) + f"{'score':>8s}  worst group", flush=True)
+    for name in names:
+        result = panel(Policy.from_pro() if name == "pro" else Policy.load(name, seed=1))
+        worst, score = grade(result)
+        print(f"{name:12s}" + "".join(f"{won:+9.0f} ±{se:<3.0f}" for won, se in result.values()) + f"{score:+8.0f}  {worst}", flush=True)
 
 
 def show_exam(say, title: str, result: dict) -> None:
@@ -442,19 +479,20 @@ def _join(parts: list[Batch]) -> Batch:
 _WORKER: dict = {}
 
 
-def _start(opponents, sizes, seed, stacks=None, session=None, profiled=False) -> None:
-    """Runs once in every worker process: its own table, its own dice."""
+def _start(*table) -> None:
+    """Runs once in every worker process: it remembers how its tables are made (opponents, sizes, stacks, session, profiled)."""
     torch.set_num_threads(1)
-    me = multiprocessing.current_process()._identity[0]
-    _WORKER["env"] = Table(opponents, sizes, seed * 1000 + me, stacks, session, profiled)
-    _WORKER["dice"] = random.Random(seed * 1000 + me)
+    _WORKER["table"] = table
 
 
 def _work(job) -> Batch:
-    net, hands, weights = job
+    """One share of a batch. The table and the dice are made from the job's own seed, so the hands do not depend on
+    which process happens to play them: the same collector asked the same thing deals the same cards."""
+    net, hands, weights, seed = job
+    opponents, sizes, stacks, session, profiled = _WORKER["table"]
     if weights:
-        _WORKER["env"].opponents.weights = weights
-    return collect(Policy(net, _WORKER["dice"].randrange(2 ** 31)), _WORKER["env"], hands)
+        opponents.weights = weights
+    return collect(Policy(net, seed), Table(opponents, sizes, seed, stacks, session, profiled), hands)
 
 
 class Collector:
@@ -462,13 +500,15 @@ class Collector:
 
     def __init__(self, opponents=fast_pros, sizes=(2, 9), seed: int = 1, workers: int | None = None, stacks=None,
                  session: int | None = None, profiled: bool = False):
-        self.workers = workers or max(1, (os.cpu_count() or 2) - 1)
-        self.pool = multiprocessing.get_context("spawn").Pool(self.workers, _start, (opponents, sizes, seed, stacks, session, profiled))
+        self.workers, self.seed, self.calls = workers or max(1, (os.cpu_count() or 2) - 1), seed, 0
+        self.pool = multiprocessing.get_context("spawn").Pool(self.workers, _start, (opponents, sizes, stacks, session, profiled))
 
     def collect(self, policy: Policy, hands: int, weights: dict | None = None) -> Batch:
         """weights: seat weights for a Seats table (see Needs); None leaves the table as it is."""
         share = -(-hands // self.workers)
-        return _join(self.pool.map(_work, [(policy.net, share, weights)] * self.workers))
+        self.calls += 1                      # every call and every share has its own seed: new hands each batch
+        seeds = [(self.seed * 1_000_003 + self.calls) * 1000 + piece for piece in range(self.workers)]
+        return _join(self.pool.map(_work, [(policy.net, share, weights, seed) for seed in seeds], chunksize=1))
 
     def close(self) -> None:
         self.pool.terminate()
@@ -595,7 +635,7 @@ def pool(folder: Path | None = None) -> str:
     (Pro AI, rule bots), a quarter a past version (v1, v2 ...), a quarter a probe of one of them."""
     saved = models(folder)
     versions = [f"rl:{name}" for name in saved if re.fullmatch(r"v\d+", name)]
-    probes = [f"rl:{name}" for name, record in saved.items() if record.get("probe of")]
+    probes = [f"rl:{name}" for name, record in saved.items() if record.get("probe of") and f"rl:{name}" not in HELD_OUT]
     return "|".join([MIXED, MIXED] + [",".join(group) for group in (versions, probes) if group])
 
 
@@ -633,6 +673,67 @@ def rounds(start: str, count: int) -> None:
         if r["scores"]:
             print(f"{'':5s} won from, last batches: " + "  ".join(f"{kind} {won:+d}" for kind, won in r["scores"].items()), flush=True)
         start = r["name"]
+
+
+def lineage(name: str, folder: Path | None = None) -> list[str]:
+    """A saved model and the saved models it was trained from, oldest first."""
+    saved, line = models(folder), []
+    while name in saved and name not in line:
+        line.insert(0, name)
+        name = saved[name].get("parent", "")
+    return line
+
+
+def trained(name: str, folder: Path | None = None) -> int:
+    """Hands of reinforcement learning behind a saved model, its ancestors' included."""
+    saved = models(folder)
+    return sum(saved[n].get("batches", 0) * saved[n].get("hands", 0) for n in lineage(name, folder))
+
+
+def curve_path(folder: Path | None = None) -> Path:
+    return (folder or models_dir()) / "rl" / "curve.json"
+
+
+def read_curve(folder: Path | None = None) -> list[dict]:
+    path = curve_path(folder)
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def measure(name: str, folder: Path | None = None, ruler=None) -> dict:
+    """One point of the strength curve: the panel of a saved model, kept in curve.json (measured once per name)."""
+    points = read_curve(folder)
+    for point in points:
+        if point["name"] == name:
+            return point
+    result = (ruler or panel)(Policy.load(name, seed=1, folder=folder))
+    worst, score = grade(result)
+    point = {"name": name, "hands": trained(name, folder), "score": round(score, 1), "worst": worst,
+             "groups": {group: [round(v, 1) for v in pair] for group, pair in result.items()}}
+    curve_path(folder).write_text(json.dumps(points + [point], indent=1))
+    return point
+
+
+def long(start: str, count: int, say=print) -> None:
+    """long START COUNT: the long run. Measure START and its ancestors, then COUNT rounds in a row, each measured
+    with the panel as soon as it is saved, so the curve can be read while the run goes on."""
+    for name in lineage(start):
+        show_point(say, measure(name))
+    for _ in range(count):
+        began = time.time()
+        start = round_(start)["name"]
+        show_point(say, measure(start), f"   ({time.time() - began:.0f} s)")
+
+
+def show_point(say, point: dict, tail: str = "") -> None:
+    say(f"{point['name']:6s}{point['hands'] / 1e6:6.1f}M hands  score {point['score']:+5.0f} ({point['worst']})   "
+        + "  ".join(f"{won:+.0f}" for won, _ in point["groups"].values()) + tail)
+
+
+def show_curve(say=print) -> None:
+    """curve: every measured point, in order of training hands. Columns after the score: the groups of PANEL."""
+    say("groups: " + ", ".join(name for name, _ in PANEL))
+    for point in sorted(read_curve(), key=lambda point: point["hands"]):
+        show_point(say, point)
 
 
 def report(target: str, students=(1, 2)) -> dict:
@@ -713,6 +814,8 @@ def main() -> None:
         return show_batch()
     if sys.argv[1:] == ["models"]:
         return show_models()
+    if sys.argv[1:2] == ["panel"]:
+        return show_panel(sys.argv[2:] or ["pro"])
     if sys.argv[1:2] == ["notes"]:
         return show_notes(hands=int(sys.argv[2]) if sys.argv[2:] else 100)
     if sys.argv[1:2] == ["learn"]:
@@ -723,6 +826,10 @@ def main() -> None:
         return print(f"rl:{name} takes {won:+.0f} ±{se:.0f} bb/100 from {target}; saved")
     if sys.argv[1:2] == ["rounds"]:
         return rounds(sys.argv[2], int(sys.argv[3]) if sys.argv[3:] else 1)
+    if sys.argv[1:2] == ["long"]:
+        return long(sys.argv[2], int(sys.argv[3]) if sys.argv[3:] else 1)
+    if sys.argv[1:] == ["curve"]:
+        return show_curve()
     if sys.argv[1:2] == ["depths"]:
         return depths(sys.argv[2:] or ["pro"])
     if sys.argv[1:2] == ["report"]:
