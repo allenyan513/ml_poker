@@ -49,10 +49,16 @@ class HoldemNet(nn.Module):
     """A row of numbers -> one number per action. Cards and bets each go through a short part, then two layers together.
 
     The card-reading part (cards + seen) can be pre-trained (reader, see train_reader): once loaded it is frozen and training leaves it alone.
+    Size: `width` is the card-reading part's (fixed by the reader when one is loaded); `trunk` is the width of the
+    betting part and of the layers after the two are joined (default: the same as width), `depth` how many such layers.
     """
 
-    def __init__(self, outputs: int, bets: int, width: int = 128, dim: int = 32, reader: dict | None = None):
+    def __init__(self, outputs: int, bets: int, width: int = 128, dim: int = 32, reader: dict | None = None,
+                 trunk: int | None = None, depth: int = 2):
         super().__init__()
+        trunk = trunk or width
+        self.size = {"width": width, "dim": dim, "trunk": trunk, "depth": depth}      # what a file must keep to rebuild it
+        self.inputs = bets                                                            # ... and how many numbers follow the cards
         self.cards = CardReader(dim)
         self.seen = nn.Sequential(nn.Linear(self.cards.out, width), nn.ReLU(), nn.Linear(width, width), nn.ReLU())
         if reader:
@@ -60,13 +66,20 @@ class HoldemNet(nn.Module):
             self.seen.load_state_dict(reader["seen"])
             for part in (*self.cards.parameters(), *self.seen.parameters()):
                 part.requires_grad_(False)
-        self.bets = nn.Sequential(nn.Linear(bets, width), nn.ReLU())
-        self.both = nn.Sequential(nn.Linear(2 * width, width), nn.ReLU(), nn.Linear(width, width), nn.ReLU(),
-                                  nn.Linear(width, outputs))
+        self.bets = nn.Sequential(nn.Linear(bets, trunk), nn.ReLU())
+        layers = [nn.Linear(width + trunk, trunk), nn.ReLU()]
+        for _ in range(depth - 1):
+            layers += [nn.Linear(trunk, trunk), nn.ReLU()]
+        self.both = nn.Sequential(*layers, nn.Linear(trunk, outputs))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         seen = self.seen(self.cards(x[:, :CARD_SLOTS].long()))
         return self.both(torch.cat([seen, self.bets(x[:, CARD_SLOTS:])], 1))
+
+
+def sized(saved: dict) -> dict:
+    """The size arguments of HoldemNet from what a model file kept (older files only have width and dim)."""
+    return {"width": saved["width"], "dim": saved["dim"], "trunk": saved.get("trunk"), "depth": saved.get("depth", 2)}
 
 
 # ---- Teach card reading first (pre-training) ----

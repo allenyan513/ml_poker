@@ -42,7 +42,7 @@ from . import phh
 from .bot import (ALLIN, BORDERS, FIRST, NUMBERS, OUTPUTS, PASS, TOP, allowed, encode, fraction, label, numbers,  # noqa: F401
                      realize, span)
 from ..game import PREFLOP, Action, Game, View
-from ..nets.reader import HoldemNet, load_reader
+from ..nets.reader import HoldemNet, load_reader, sized
 from ..nets.strength import default_dir as models_dir
 
 KINDS = ("fold", "check/call", "raise")
@@ -115,14 +115,14 @@ def predict(net: nn.Module, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor
 
 
 def fit(data: Data, epochs: int = 15, batch: int = 512, lr: float = 2e-3, seed: int = 1, reader: dict | None = None,
-        width: int = 128, dim: int = 32, say=None) -> tuple[nn.Module, list[dict]]:
+        width: int = 128, dim: int = 32, say=None, trunk: int | None = None, depth: int = 2) -> tuple[nn.Module, list[dict]]:
     """Train the clone. The card-reading half comes pre-trained and frozen when `reader` is given (phase 4 step 4):
     90,000 decisions are far too few to learn to read seven cards from scratch."""
     torch.manual_seed(seed)
     generator = torch.Generator().manual_seed(seed)
     if reader:
         width, dim = reader["width"], reader["dim"]
-    net = HoldemNet(OUTPUTS, NUMBERS, width, dim, reader)
+    net = HoldemNet(OUTPUTS, NUMBERS, width, dim, reader, trunk, depth)
     x, y, mask, _ = data.train
     steps = epochs * math.ceil(len(x) / batch)
     optimizer = torch.optim.Adam([p for p in net.parameters() if p.requires_grad], lr=lr)
@@ -164,7 +164,7 @@ def load(path: Path) -> tuple[dict, nn.Module]:
     meta = saved["meta"]
     if meta["outputs"] != OUTPUTS or meta["numbers"] != NUMBERS:
         raise ValueError(f"{path} was trained with other inputs or outputs; train it again: clone --train")
-    net = HoldemNet(OUTPUTS, NUMBERS, meta["width"], meta["dim"])
+    net = HoldemNet(OUTPUTS, NUMBERS, **sized(meta))
     net.load_state_dict(saved["state"])
     return meta, net.eval()
 
@@ -334,6 +334,9 @@ def main(argv=None, out=None) -> None:
     p.add_argument("--data", help="folder with .phh files (default data/phh/phh-dataset/data/pluribus)")
     p.add_argument("--scratch", action="store_true", help="do not use the pre-trained card reader (data/models/nets/reader.pt)")
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--trunk", type=int, metavar="WIDTH", help="width of the layers after the card reader (default 128)")
+    p.add_argument("--depth", type=int, default=2, metavar="LAYERS", help="how many of those layers (default 2)")
+    p.add_argument("--name", help="file name to save the trained clone under (default: --who)")
     args = p.parse_args(argv)
     out = out or sys.stdout
 
@@ -372,14 +375,14 @@ def main(argv=None, out=None) -> None:
             f"(every {HELD}th hand). Card reader: {'pre-trained, frozen' if reader else 'learned from scratch'}.")
         say(f"  never looks at its cards    loss {base['loss']:.3f}   right kind of action {100 * base['accuracy']:.1f}%")
         started = time.perf_counter()
-        net, history = fit(data, args.train, seed=args.seed, reader=reader, say=say)
+        net, history = fit(data, args.train, seed=args.seed, reader=reader, say=say, trunk=args.trunk, depth=args.depth)
         last = history[-1]
         meta = {"who": args.who, "outputs": OUTPUTS, "numbers": NUMBERS, "epochs": args.train,
-                "width": net.seen[0].out_features, "dim": net.cards.card.embedding_dim, "reader": bool(reader),
+                **net.size, "weights": sum(w.numel() for w in net.parameters()), "reader": bool(reader),
                 "decisions": len(data.train[0]), "held": len(data.test[0]), "baseline": base,
                 "loss": last["loss"], "accuracy": last["accuracy"], "seconds": time.perf_counter() - started}
-        save(net, meta, model_path(args.who))
-        say(f"Saved {model_path(args.who)} ({meta['seconds']:.0f} s).")
+        save(net, meta, model_path(args.name or args.who))
+        say(f"Saved {model_path(args.name or args.who)} ({meta['weights']:,} weights, {meta['seconds']:.0f} s).")
         return
 
     if args.style:

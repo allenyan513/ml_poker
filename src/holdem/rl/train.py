@@ -35,12 +35,14 @@ little less likely. One small change to the network per batch, then play again w
     uv run --group ml python -m holdem.rl.train probe v1 probe-v1-a 1  # keep a student that studied only v1, to seat it later as rl:probe-v1-a
     uv run --group ml python -m holdem.rl.train depths pro v1          # the same models at 15, 40, 100, 250 big blinds and at mixed stacks
     uv run --group ml python -m holdem.rl.train rounds v1 3            # three rounds of train, save, probe; the pool grows by two each round
+    uv run --group ml python -m holdem.rl.train long v8 4              # rounds measured with the panel as they go; `curve` prints the points
     uv run --group ml python -m holdem.rl.train report pro v1          # the two numbers a model is judged by: exam and probe
 """
 
 from __future__ import annotations
 
 import copy
+import json
 import math
 import multiprocessing
 import os
@@ -58,8 +60,9 @@ from torch import nn
 from ..bots import Bot
 from ..clone.bot import NUMBERS, OUTPUTS, allowed, encode, realize
 from .env import Table, pros
+from .notes import PROFILE
 from ..clone.train import CloneBot, load, model_path
-from ..nets.reader import HoldemNet, load_reader
+from ..nets.reader import HoldemNet, load_reader, sized
 from ..nets.strength import default_dir as models_dir
 
 
@@ -95,8 +98,7 @@ class Policy:
         path.parent.mkdir(parents=True, exist_ok=True)
         net = self.net
         self.record = dict(record or self.record)
-        torch.save({"width": net.seen[0].out_features, "dim": net.cards.card.embedding_dim, "state": net.state_dict(),
-                    "record": self.record}, path)
+        torch.save({**net.size, "inputs": net.inputs, "state": net.state_dict(), "record": self.record}, path)
         return path
 
     @classmethod
@@ -105,11 +107,28 @@ class Policy:
         if not path.exists():
             raise FileNotFoundError(f"No model file: {path}. Train it first: python -m holdem.rl.train learn pro big ppo")
         saved = torch.load(path, weights_only=True)
-        net = HoldemNet(OUTPUTS, NUMBERS, saved["width"], saved["dim"])
+        net = HoldemNet(OUTPUTS, saved.get("inputs", NUMBERS), **sized(saved))
         net.load_state_dict(saved["state"])
         policy = cls(net.eval(), seed)
         policy.record = saved.get("record", {})
         return policy
+
+    @property
+    def profiled(self) -> bool:
+        """Does the network read the notebook's numbers after the usual ones (see widen)?"""
+        return self.net.inputs > NUMBERS
+
+    def widen(self) -> "Policy":
+        """The same policy with PROFILE more inputs for what the notebook says about the opponents (notes.profile).
+        The new inputs start with weight zero, so it plays exactly as before until training moves them."""
+        old = self.net
+        net = HoldemNet(OUTPUTS, NUMBERS + PROFILE, **old.size)
+        state = old.state_dict()
+        first = state["bets.0.weight"]
+        state["bets.0.weight"] = torch.cat([first, torch.zeros(first.shape[0], PROFILE)], 1)
+        net.load_state_dict(state)
+        self.net = net.eval()
+        return self
 
     def probs(self, states: torch.Tensor, masks: torch.Tensor) -> torch.Tensor:
         """One row of action probabilities per state. Illegal cells get 0. Gradients flow, so this is what learns later."""
@@ -140,7 +159,10 @@ class RLBot:
         return cls(Policy(cls._loaded[name], random.Random(seed).randrange(2 ** 31)), seed)
 
     def act(self, view):
-        return realize(view, self.policy.act(encode(view), allowed(view)), self.rng)
+        state = encode(view)
+        if self.policy.profiled:             # as a bot it keeps no notebook yet: it plays as if it knew nobody
+            state += [0.0] * PROFILE
+        return realize(view, self.policy.act(state, allowed(view)), self.rng)
 
 
 def fast_pros(rng: random.Random):
@@ -208,15 +230,20 @@ class Seats:
         self.kinds = tuple(dict.fromkeys(kind for group in self.groups for kind in group))     # each kind once, in order
         self.weights = None
         for kind in self.kinds:
-            if kind not in MAKERS and not kind.startswith("rl:"):
-                raise ValueError(f"Unknown opponent {kind!r}: use pro, t, l, c or rl:<name>.")
+            if kind not in MAKERS and not kind.startswith(("rl:", "clone:")):
+                raise ValueError(f"Unknown opponent {kind!r}: use pro, t, l, c, rl:<name> or clone:<who>.")
 
     def __call__(self, rng: random.Random):
         if self.weights:
             kind = rng.choices(self.kinds, [self.weights[k] for k in self.kinds])[0]
         else:
             kind = rng.choice(rng.choice(self.groups))
-        bot = RLBot.load(kind[3:], rng.random()) if kind.startswith("rl:") else MAKERS[kind](rng)
+        if kind.startswith("rl:"):
+            bot = RLBot.load(kind[3:], rng.random())
+        elif kind.startswith("clone:"):                  # another trained clone, e.g. clone:pluribus
+            bot = CloneBot.load(kind[6:], rng.random())
+        else:
+            bot = MAKERS[kind](rng)
         bot.kind = kind
         return bot
 
@@ -252,10 +279,40 @@ MIXED = "pro,pro,t,l,c"
 EXAM = (("Pro AIs", fast_pros), ("Tight bots", tights), ("Loose bots", looses), ("Passive bots", passives))
 
 
-def exam(policy: Policy, hands: int = 30_000, seed: int = 7, workers: int | None = None) -> dict:
+def exam(policy: Policy, hands: int = 30_000, seed: int = 7, workers: int | None = None, session: int | None = None) -> dict:
     """The learner alone among each kind of opponent, tables of 2 to 9. Returns {name: (bb/100, standard error)}."""
     workers = workers or max(1, (os.cpu_count() or 2) - 1)
-    return {name: evaluate(policy, hands, seed, opponents, workers=workers) for name, opponents in EXAM}
+    return {name: evaluate(policy, hands, seed, opponents, workers=workers, session=session) for name, opponents in EXAM}
+
+
+# The ruler: eight groups of saved opponents that never change. The last two never sit at a training table.
+PANEL = (("Pro AIs", "pro"), ("Tight bots", "t"), ("Loose bots", "l"), ("Passive bots", "c"), ("v1", "rl:v1"),
+         ("Probe A", "rl:probe-v1-a"), ("Probe B *", "rl:probe-v1-b"), ("Unseen *", "clone:pluribus,rl:v1-vs-v1"))
+HELD_OUT = ("rl:probe-v1-b", "clone:pluribus", "rl:v1-vs-v1")
+
+
+def panel(policy: Policy, hands: int = 100_000, seed: int = 11, stacks=(10, 300), workers: int | None = None) -> dict:
+    """The learner alone among each group of PANEL: tables of 2 to 9, every stack 10 to 300 big blinds, always the
+    same deals. Returns {group: (bb/100, standard error)}; a model's score is its worst group (see grade)."""
+    workers = max(1, (os.cpu_count() or 2) - 1) if workers is None else workers
+    session = 100 if policy.profiled else None            # a network that reads the notebook needs one to be kept
+    return {name: evaluate(policy, hands, seed, Seats(spec), workers=workers, stacks=stacks, session=session)
+            for name, spec in PANEL}
+
+
+def grade(result: dict) -> tuple[str, float]:
+    """(the worst group, what the model won there): the one number a model is judged by."""
+    worst = min(result, key=lambda name: result[name][0])
+    return worst, result[worst][0]
+
+
+def show_panel(names: list[str]) -> None:
+    """panel NAME ...: every model at the eight groups (pro = the Pro AI). * = never seen in training."""
+    print(f"{'model':12s}" + "".join(f"{name:>14s}" for name, _ in PANEL) + f"{'score':>8s}  worst group", flush=True)
+    for name in names:
+        result = panel(Policy.from_pro() if name == "pro" else Policy.load(name, seed=1))
+        worst, score = grade(result)
+        print(f"{name:12s}" + "".join(f"{won:+9.0f} ±{se:<3.0f}" for won, se in result.values()) + f"{score:+8.0f}  {worst}", flush=True)
 
 
 def show_exam(say, title: str, result: dict) -> None:
@@ -364,13 +421,16 @@ def ppo(policy: Policy, batch: Batch, optimizer: torch.optim.Optimizer, critic: 
 
 def train(policy: Policy, iterations: int = 30, hands: int = 2000, lr: float = 1e-3, seed: int = 1, opponents=fast_pros, say=print,
           critic: Critic | None = None, warmup: int = 5, workers: int = 0, rule=reinforce, stacks=None,
-          needs: Needs | None = None) -> list[float]:
+          needs: Needs | None = None, session: int | None = None) -> list[float]:
     """collect -> rule (reinforce or ppo), `iterations` times. Returns the bb/100 of each batch as it was played (the training curve).
     With a critic: it first watches `warmup` batches without the policy changing, then judges every batch before learning from it.
     workers: how many processes play the hands (0 = this one). stacks: as in Table (None = 100 big blinds each).
-    needs: a Needs for a Seats table; after every batch the seats are shared out anew by how the learner did."""
-    collector = Collector(opponents, seed=seed, workers=workers, stacks=stacks) if workers else None
-    env = None if workers else Table(opponents, seed=seed, stacks=stacks)
+    needs: a Needs for a Seats table; after every batch the seats are shared out anew by how the learner did.
+    session: as in Table, hands the same players stay together; a widened policy (Policy.widen) then also gets the
+    notebook's numbers on its opponents."""
+    collector = Collector(opponents, seed=seed, workers=workers, stacks=stacks, session=session,
+                          profiled=policy.profiled) if workers else None
+    env = None if workers else Table(opponents, seed=seed, stacks=stacks, session=session, profiled=policy.profiled)
 
     def play() -> Batch:
         weights = needs.weights() if needs else None
@@ -419,49 +479,53 @@ def _join(parts: list[Batch]) -> Batch:
 _WORKER: dict = {}
 
 
-def _start(opponents, sizes, seed, stacks=None) -> None:
-    """Runs once in every worker process: its own table, its own dice."""
+def _start(*table) -> None:
+    """Runs once in every worker process: it remembers how its tables are made (opponents, sizes, stacks, session, profiled)."""
     torch.set_num_threads(1)
-    me = multiprocessing.current_process()._identity[0]
-    _WORKER["env"] = Table(opponents, sizes, seed * 1000 + me, stacks)
-    _WORKER["dice"] = random.Random(seed * 1000 + me)
+    _WORKER["table"] = table
 
 
 def _work(job) -> Batch:
-    net, hands, weights = job
+    """One share of a batch. The table and the dice are made from the job's own seed, so the hands do not depend on
+    which process happens to play them: the same collector asked the same thing deals the same cards."""
+    net, hands, weights, seed = job
+    opponents, sizes, stacks, session, profiled = _WORKER["table"]
     if weights:
-        _WORKER["env"].opponents.weights = weights
-    return collect(Policy(net, _WORKER["dice"].randrange(2 ** 31)), _WORKER["env"], hands)
+        opponents.weights = weights
+    return collect(Policy(net, seed), Table(opponents, sizes, seed, stacks, session, profiled), hands)
 
 
 class Collector:
     """collect() on several cores: every worker process plays its share of the hands with a copy of the network."""
 
-    def __init__(self, opponents=fast_pros, sizes=(2, 9), seed: int = 1, workers: int | None = None, stacks=None):
-        self.workers = workers or max(1, (os.cpu_count() or 2) - 1)
-        self.pool = multiprocessing.get_context("spawn").Pool(self.workers, _start, (opponents, sizes, seed, stacks))
+    def __init__(self, opponents=fast_pros, sizes=(2, 9), seed: int = 1, workers: int | None = None, stacks=None,
+                 session: int | None = None, profiled: bool = False):
+        self.workers, self.seed, self.calls = workers or max(1, (os.cpu_count() or 2) - 1), seed, 0
+        self.pool = multiprocessing.get_context("spawn").Pool(self.workers, _start, (opponents, sizes, stacks, session, profiled))
 
     def collect(self, policy: Policy, hands: int, weights: dict | None = None) -> Batch:
         """weights: seat weights for a Seats table (see Needs); None leaves the table as it is."""
         share = -(-hands // self.workers)
-        return _join(self.pool.map(_work, [(policy.net, share, weights)] * self.workers))
+        self.calls += 1                      # every call and every share has its own seed: new hands each batch
+        seeds = [(self.seed * 1_000_003 + self.calls) * 1000 + piece for piece in range(self.workers)]
+        return _join(self.pool.map(_work, [(policy.net, share, weights, seed) for seed in seeds], chunksize=1))
 
     def close(self) -> None:
         self.pool.terminate()
 
 
 def evaluate(policy: Policy, hands: int = 4000, seed: int = 1, opponents=pros, sizes=(2, 9), workers: int = 0,
-             stacks=None) -> tuple[float, float]:
+             stacks=None, session: int | None = None) -> tuple[float, float]:
     """Play `hands` hands in the environment. Returns (bb/100 won, standard error). workers: processes (0 = this one).
-    stacks: (fewest, most) big blinds per player, as in Table; None = 100 each."""
+    stacks: (fewest, most) big blinds per player, as in Table; None = 100 each. session: as in Table."""
     if workers:
-        collector = Collector(opponents, sizes, seed, workers, stacks)
+        collector = Collector(opponents, sizes, seed, workers, stacks, session, policy.profiled)
         try:
             rewards = collector.collect(policy, hands).rewards
         finally:
             collector.close()
     else:
-        rewards = collect(policy, Table(opponents, sizes, seed, stacks), hands).rewards
+        rewards = collect(policy, Table(opponents, sizes, seed, stacks, session, policy.profiled), hands).rewards
     return 100 * float(rewards.mean()), 100 * float(rewards.std()) / math.sqrt(len(rewards))
 
 
@@ -526,6 +590,27 @@ def depths(names: list[str], hands: int = 60_000) -> None:
             print(f"{name:10s} {label:24s} {won:+6.0f} ±{se:.0f} bb/100", flush=True)
 
 
+def show_notes(spec: str = "pro,t,l,c,rl:v1,rl:probe-v1-a", hands: int = 100, sessions: int = 40, me: str = "v1") -> None:
+    """notes [HANDS]: what the notebook says about each kind of opponent after a session of HANDS hands at a table of
+    six, over many sessions: the average page of a kind, and how far single pages lie from it (standard deviation)."""
+    policy, env = Policy.load(me, seed=1), Table(Seats(spec), sizes=(6, 6), seed=1, session=hands)
+    pages = defaultdict(list)
+    for _ in range(sessions):
+        collect(policy, env, hands)
+        for bot, page in zip(env.bots[1:], env.notes.pages[1:]):
+            pages[bot.kind].append(page.rates())
+        env.left = 0                                   # next hand: a new table
+    print(f"after {hands} hands at one table ({sessions} tables of six, rl:{me} in the learner's seat); average page ± spread of single pages")
+    print(f"{'kind':18s}{'players':>8s}" + "".join(f"{name:>14s}" for name in ("vpip", "pfr", "folds to bet", "big bets")))
+    for kind in Seats(spec).kinds:
+        line = f"{kind:18s}{len(pages[kind]):8d}"
+        for key in ("vpip", "pfr", "folds", "big"):
+            values = [100 * rates[key] for rates in pages[kind]]
+            mean = sum(values) / len(values)
+            line += f"{mean:8.0f}% ±{math.sqrt(sum((v - mean) ** 2 for v in values) / len(values)):<3.0f}"
+        print(line, flush=True)
+
+
 def probe(target: str, seed: int = 1, batches: int = 30, hands: int = 40_000, test: int = 100_000,
           workers: int | None = None, keep: str | None = None) -> tuple[float, float]:
     """How much can be taken from `target` (pro or a saved model) by someone who studies only it: a blank network is
@@ -550,7 +635,7 @@ def pool(folder: Path | None = None) -> str:
     (Pro AI, rule bots), a quarter a past version (v1, v2 ...), a quarter a probe of one of them."""
     saved = models(folder)
     versions = [f"rl:{name}" for name in saved if re.fullmatch(r"v\d+", name)]
-    probes = [f"rl:{name}" for name, record in saved.items() if record.get("probe of")]
+    probes = [f"rl:{name}" for name, record in saved.items() if record.get("probe of") and f"rl:{name}" not in HELD_OUT]
     return "|".join([MIXED, MIXED] + [",".join(group) for group in (versions, probes) if group])
 
 
@@ -590,6 +675,67 @@ def rounds(start: str, count: int) -> None:
         start = r["name"]
 
 
+def lineage(name: str, folder: Path | None = None) -> list[str]:
+    """A saved model and the saved models it was trained from, oldest first."""
+    saved, line = models(folder), []
+    while name in saved and name not in line:
+        line.insert(0, name)
+        name = saved[name].get("parent", "")
+    return line
+
+
+def trained(name: str, folder: Path | None = None) -> int:
+    """Hands of reinforcement learning behind a saved model, its ancestors' included."""
+    saved = models(folder)
+    return sum(saved[n].get("batches", 0) * saved[n].get("hands", 0) for n in lineage(name, folder))
+
+
+def curve_path(folder: Path | None = None) -> Path:
+    return (folder or models_dir()) / "rl" / "curve.json"
+
+
+def read_curve(folder: Path | None = None) -> list[dict]:
+    path = curve_path(folder)
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def measure(name: str, folder: Path | None = None, ruler=None) -> dict:
+    """One point of the strength curve: the panel of a saved model, kept in curve.json (measured once per name)."""
+    points = read_curve(folder)
+    for point in points:
+        if point["name"] == name:
+            return point
+    result = (ruler or panel)(Policy.load(name, seed=1, folder=folder))
+    worst, score = grade(result)
+    point = {"name": name, "hands": trained(name, folder), "score": round(score, 1), "worst": worst,
+             "groups": {group: [round(v, 1) for v in pair] for group, pair in result.items()}}
+    curve_path(folder).write_text(json.dumps(points + [point], indent=1))
+    return point
+
+
+def long(start: str, count: int, say=print) -> None:
+    """long START COUNT: the long run. Measure START and its ancestors, then COUNT rounds in a row, each measured
+    with the panel as soon as it is saved, so the curve can be read while the run goes on."""
+    for name in lineage(start):
+        show_point(say, measure(name))
+    for _ in range(count):
+        began = time.time()
+        start = round_(start)["name"]
+        show_point(say, measure(start), f"   ({time.time() - began:.0f} s)")
+
+
+def show_point(say, point: dict, tail: str = "") -> None:
+    say(f"{point['name']:6s}{point['hands'] / 1e6:6.1f}M hands  score {point['score']:+5.0f} ({point['worst']})   "
+        + "  ".join(f"{won:+.0f}" for won, _ in point["groups"].values()) + tail)
+
+
+def show_curve(say=print) -> None:
+    """curve: every measured point, in order of training hands. Columns after the score: the groups of PANEL."""
+    say("groups: " + ", ".join(name for name, _ in PANEL))
+    for point in sorted(read_curve(), key=lambda point: point["hands"]):
+        show_point(say, point)
+
+
 def report(target: str, students=(1, 2)) -> dict:
     """The two numbers a model is judged by. exam: what it wins alone at each of the four fixed tables (higher is
     better). probe: what each of several students takes from it (lower is better)."""
@@ -616,7 +762,9 @@ def reports(names: list[str]) -> None:
 
 
 def learn(words: list[str]) -> None:
-    """learn START [big] [ppo] [critic] [vs=SEATS] [stacks=LO-HI] [name=NAME]: START is fresh, pro or a saved model;
+    """learn START [big] [ppo] [critic] [profile] [vs=SEATS] [stacks=LO-HI] [session=HANDS] [seed=N] [name=NAME]:
+    session=100 keeps a table together for 100 hands, and with `profile` the network also reads the notebook on its
+    opponents (Policy.widen); START is fresh, pro, pro:<clone file> or a saved model;
     SEATS as in Seats (default: Pro AIs); stacks=10-300 gives every player its own stack in that range of big blinds
     every hand (default: 100 each); with `big` the result is examined at the four tables and saved under NAME (default: the next
     version number) together with its record."""
@@ -626,7 +774,14 @@ def learn(words: list[str]) -> None:
     big = "big" in flags                                         # twenty times the hands per batch, on every core
     cores = max(1, (os.cpu_count() or 2) - 1)
     hands, workers, test = (40_000, cores, 100_000) if big else (2000, 0, 4000)
-    policy = Policy.fresh() if start == "fresh" else Policy.from_pro() if start == "pro" else Policy.load(start, seed=1)
+    seed = int(given.get("seed", 1))
+    session = int(given["session"]) if "session" in given else None
+    if start.startswith("pro:"):                                 # pro:<file>: a clone saved under another name (clone --name)
+        policy = Policy.from_pro(seed, model_path(start[4:]))
+    else:
+        policy = Policy.fresh(seed) if start == "fresh" else Policy.from_pro(seed) if start == "pro" else Policy.load(start, seed=seed)
+    if "profile" in flags and not policy.profiled:
+        policy.widen()
     lr = 1e-3 if start == "fresh" else 1e-4                      # a trained network is nudged more gently
     spec = given.get("vs", "pro")
     stacks = tuple(float(x) for x in given["stacks"].split("-")) if "stacks" in given else None
@@ -634,17 +789,18 @@ def learn(words: list[str]) -> None:
     name = given.get("name") or next_version()
     if big and name in models():
         raise SystemExit(f"rl:{name} exists already; pick another name=")
-    before = evaluate(policy, test, seed=99, opponents=opponents, workers=workers, stacks=stacks)
+    before = evaluate(policy, test, seed=99, opponents=opponents, workers=workers, stacks=stacks, session=session)
     print(f"start ({start}): {before[0]:+.0f} ±{before[1]:.0f} bb/100 against {spec}")
     began = time.time()
-    train(policy, hands=hands, lr=lr, critic=Critic() if "critic" in flags else None, workers=workers, rule=rule, opponents=opponents,
-          stacks=stacks)
-    after = evaluate(policy, test, seed=99, opponents=opponents, workers=workers, stacks=stacks)
+    train(policy, hands=hands, lr=lr, seed=seed, critic=Critic() if "critic" in flags else None, workers=workers, rule=rule,
+          opponents=opponents, stacks=stacks, session=session)
+    after = evaluate(policy, test, seed=99, opponents=opponents, workers=workers, stacks=stacks, session=session)
     print(f"after 30 batches of {hands:,} hands ({time.time() - began:.0f} s): {after[0]:+.0f} ±{after[1]:.0f} bb/100 (same test tables as the start)")
     if big:
-        result = exam(policy)
+        result = exam(policy, session=session)
         show_exam(print, "exam", result)
         record = {"parent": start, "opponents": spec, "rule": rule.__name__, "batches": 30, "hands": hands, "lr": lr,
+                  "session": session, "profile": policy.profiled, "seed": seed,
                   "stacks": given.get("stacks", "100"), "date": time.strftime("%Y-%m-%d"), "against": [round(v, 1) for v in after],
                   "exam": {k: [round(v, 1) for v in pair] for k, pair in result.items()}}
         print(f"saved {policy.save(name, record)}; seat it in the arenas as rl:{name}")
@@ -658,6 +814,10 @@ def main() -> None:
         return show_batch()
     if sys.argv[1:] == ["models"]:
         return show_models()
+    if sys.argv[1:2] == ["panel"]:
+        return show_panel(sys.argv[2:] or ["pro"])
+    if sys.argv[1:2] == ["notes"]:
+        return show_notes(hands=int(sys.argv[2]) if sys.argv[2:] else 100)
     if sys.argv[1:2] == ["learn"]:
         return learn(sys.argv[2:])
     if sys.argv[1:2] == ["probe"]:                 # probe TARGET NAME [SEED]: train a student against TARGET and keep it
@@ -666,6 +826,10 @@ def main() -> None:
         return print(f"rl:{name} takes {won:+.0f} ±{se:.0f} bb/100 from {target}; saved")
     if sys.argv[1:2] == ["rounds"]:
         return rounds(sys.argv[2], int(sys.argv[3]) if sys.argv[3:] else 1)
+    if sys.argv[1:2] == ["long"]:
+        return long(sys.argv[2], int(sys.argv[3]) if sys.argv[3:] else 1)
+    if sys.argv[1:] == ["curve"]:
+        return show_curve()
     if sys.argv[1:2] == ["depths"]:
         return depths(sys.argv[2:] or ["pro"])
     if sys.argv[1:2] == ["report"]:

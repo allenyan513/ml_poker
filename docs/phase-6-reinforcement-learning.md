@@ -604,6 +604,275 @@ step 11 in mind). What the scores show:
 Not tried: scoring a kind only from hands the learner played against it alone or heads-up after the flop; a
 sharper rule (halving per 50); judging a round by the worst group.
 
+## Step 16: is the network too small? (one experiment)
+
+The network of every model so far is the Pro AI's: 90,635 weights, five layers (card reader 128 wide, then two
+layers of 128). The question was whether a larger one would learn more from the same training.
+
+`HoldemNet(..., trunk=, depth=)` sets the width and the number of the layers after the card reader (the reader
+keeps its size, so the pre-trained one still loads); model files keep both numbers. `clone --train EPOCHS --trunk
+512 --depth 4 --name pros-big` trains a clone of that shape and `learn pro:pros-big ...` starts from it.
+
+- **Large:** trunk 512, four layers, 1,175,051 weights (13 times the small one).
+- **Same start.** Copying the professionals, the large network overfits: held-out loss 0.561 after 6 passes and
+  0.656 after 15 (the small one: 0.569 after 15). Six passes were used, so both start level: +37 and +38 bb/100
+  at the mixed table.
+- **Same recipe, same day, same code:** v1's (PPO, 30 batches of 40,000 hands at `pro,pro,t,l,c`, 100 bb), once
+  from each start. The small run is the control; v1 itself is not used, see below.
+
+| model  | weights   | mixed table after | Pro AIs | Tight | Loose | Passive | probes take |
+| ------ | --------- | ----------------- | ------- | ----- | ----- | ------- | ----------- |
+| small1 | 90,635    | +235 ±8           | +1 ±9   | +107  | +265  | +716    | 103, 91     |
+| big1   | 1,175,051 | +212 ±8           | +9 ±8   | +120  | +234  | +642    | 151, 103    |
+
+No gain from thirteen times the weights: the two are level at the tables where the opponents are sound, the small
+one wins more from the weak ones, the probes take a little more from the large one, and its training took 15%
+longer. The curves have the same shape batch by batch. So at this amount of training (1.2 million hands) the
+size of the network is not what holds the model back. It says nothing about much longer training, where a small
+network must fill up at some point, nor about what the network is shown (no opponent identity, a summary of the
+betting instead of its course), which is a separate question.
+
+A by-product worth more than the answer: small1 is v1's recipe run again, and its probes take 103 and 91 where
+v1's take 206 and 207. The same recipe on another day gives a model twice as hard to probe, so one training run
+is one draw; differences of this size between two recipes need more than one run each before they mean anything.
+
+## Step 17: sessions and a notebook on every opponent (nothing fed to the network yet)
+
+To the network every opponent is the same player: nothing in its 34 numbers says who is sitting there. Before it
+can be told, two things are needed, and this step builds only those.
+
+- **Sessions.** `Table(..., session=100)` keeps the same players in the same seats for 100 hands before a new
+  table is drawn (`None`, the default, is a new table every hand: the very same hands as before). Hands in which
+  everybody folds to the learner's big blind count too.
+- **A notebook** (`rl/notes.py`, standard library only). `Table.notes` has one `Page` per seat, and every finished
+  hand is added from its public actions only (`view.history`): no hole cards, nothing a person at the table could
+  not write down. A new table starts a new notebook.
+
+```python
+if at > PREFLOP and owes > 0:                 # the player faces a bet after the flop
+    page.faced += 1
+    page.folded += kind == "fold"
+if kind == "raise":
+    page.raises += 1
+    page.large += to - highest > pot + sum(bets.values()) + owes     # call first, then add more than the pot
+```
+
+`Page.rates()` gives five numbers: hands seen, `vpip` (put chips in by choice before the flop), `pfr` (raised
+before the flop), `folds` (share of the bets faced after the flop that were folded to), `big` (share of its own
+bets and raises larger than the pot).
+
+`python -m holdem.rl.train notes [HANDS]` prints the average page per kind after one session, and how far single
+pages lie from it. 40 tables of six, v1 in the learner's seat, 100 hands each:
+
+| kind          | vpip     | pfr      | folds to a bet | big bets |
+| ------------- | -------- | -------- | -------------- | -------- |
+| Pro AI        | 21% ±16  | 15% ±15  | 41% ±26        | 12% ±10  |
+| Tight bot     | 18% ±20  | 10% ±8   | 24% ±23        | 1% ±2    |
+| Loose bot     | 30% ±19  | 19% ±10  | 13% ±11        | 1% ±1    |
+| Passive bot   | 29% ±13  | 3% ±2    | 7% ±6          | 0% ±0    |
+| v1            | 39% ±19  | 29% ±18  | 46% ±28        | 13% ±10  |
+| probe of v1   | 91% ±10  | 76% ±21  | 26% ±20        | 68% ±18  |
+
+- The kinds have different pages: the probe stands out on every column, the passive bot never raises, the loose
+  bot and the passive bot hardly fold, only the Pro AI and v1 fold to half the bets and make big ones.
+- Single pages overlap: a tight bot and a Pro AI cannot be told apart by `vpip` alone after 100 hands. Several
+  columns together do better, which is what a network would use.
+- The spread does not shrink with longer sessions (300 hands: about the same), so it is not counting noise. A
+  player's numbers depend on who else is at the table: next to a probe that raises three hands in four, everybody
+  enters fewer pots. The page describes how a player behaves at this table, which is what matters at this table.
+
+The network, the models and every number before this step are unchanged. Next: feed the pages to the network and
+measure whether it helps (two runs per side, after step 16).
+
+## Step 18: the notebook as network inputs (does knowing the opponent help?)
+
+`notes.profile(notes, view)` turns the notebook into ten numbers for the decision at hand: the page of the player
+whose bet or raise the learner faces (zeros when nobody has bet), then the average page of the other players
+still in the hand. A page is its four rates and a trust number, `hands / (hands + 20)`.
+
+- `Table(..., session=100, profiled=True)` adds them to every state (34 + 10 numbers after the cards).
+- `Policy.widen()` gives the network ten more inputs whose weights start at zero, so a Pro AI or a saved model
+  plays exactly as before until training moves them:
+
+```python
+first = state["bets.0.weight"]                                   # (128, 34): the first layer of the betting part
+state["bets.0.weight"] = torch.cat([first, torch.zeros(first.shape[0], PROFILE)], 1)      # ten new columns of zeros
+```
+
+- `learn ... session=100 [profile] [seed=N]`; `train`, `evaluate`, `exam` and `Collector` take `session`, and a
+  widened policy is given a profiled table by itself.
+- As an opponent (`RLBot`) a widened policy keeps no notebook yet and reads zeros: it plays as if it knew nobody.
+  So the probe is not part of this step.
+
+**The experiment** is step 11's (v2): training tables where two seats in seven are the probes of v1, which v2
+learned to answer at the price of exam points because it could not tell a probe from anyone else. Both sides play
+sessions of 100 hands and differ only in the ten inputs; two runs per side with the same two seeds.
+
+From v1 (what step 11 did). v1 itself: training table +20, probes −76, Pro AIs +6.
+
+| run        | training table | probes | Pro AIs | exam: Pro AIs | Tight | Loose | Passive |
+| ---------- | -------------- | ------ | ------- | ------------- | ----- | ----- | ------- |
+| plain 1    | +363           | +477   | −13     | −33           | +17   | +204  | +531    |
+| plain 2    | +389           | +470   | −26     | −38           | +1    | +173  | +459    |
+| profiled 1 | +417           | +529   | −13     | −32           | +11   | +283  | +598    |
+| profiled 2 | +399           | +494   | −10     | +2            | +51   | +250  | +571    |
+
+From the Pro AI (run first, by mistake for v2's recipe; a fair pair all the same):
+
+| run        | training table | probes | Pro AIs | worst exam table |
+| ---------- | -------------- | ------ | ------- | ---------------- |
+| plain 1    | +660           | +1100  | −31     | −77              |
+| plain 2    | +619           | +1144  | −25     | −110             |
+| profiled 1 | +722           | +1253  | −24     | −61              |
+| profiled 2 | +716           | +1133  | −35     | −71              |
+
+(Training table, probes and Pro AIs: 60,000 hands in sessions, ±7 to ±21. Exam: 30,000 hands per table in sessions.)
+
+- **The network uses the pages.** At the training table the profiled side is ahead in all four pairs of numbers:
+  by about 80 from the Pro AI, where the two runs of a side differ by 6 and 41, and by about 30 to 50 from v1,
+  where they differ by 18 and 26 (the check at the end of training says +458 / +414 against +340 / +405).
+- **It keeps more of what it had against weak players.** From v1 the profiled runs lose less at the loose and
+  passive tables (+283 / +250 and +598 / +571 against +204 / +173 and +531 / +459): a gap of about 80 and 90,
+  more than the runs of one side differ.
+- **It does not clearly remove the price against sound players.** At the Pro AI exam table three of the four
+  runs from v1 fall to about −35, as v2 did; one profiled run stays at +2. Against Pro AIs in sessions all four
+  lose 10 to 26. One run in two is not a result.
+
+So knowing the opponent is worth having (about a tenth more at a mixed table, at no cost in training time), but
+it is not by itself what lets a model answer the probes and stay sound. Possible reasons, not tested: a Pro AI
+and a probe differ most in the `big` and `vpip` columns, which the network can already guess from the bet in
+front of it; thirty batches may be too few to learn a rule as sharp as "call this one, fold to that one"; and
+the average page of the other players blurs a table with one probe in it.
+
+The runs are saved locally as `plain-1`, `prof-1`, `v1plain-1`, `v1prof-1` and their `-2` twins.
+
+## Step 19: a ruler that does not move (`panel`)
+
+The exam has four tables of bots, and the probe trains a new student every time and moves by 30 between runs. To
+compare models, and later to draw a curve over training time, one number is needed that is the same every time
+it is measured.
+
+**Dealing no longer depends on the process.** A worker used to seed its table from its process number, which
+counts up during a run, so the same test dealt other cards at another moment. Now every share of a batch carries
+its own seed and makes its table from it:
+
+```python
+seeds = [(self.seed * 1_000_003 + self.calls) * 1000 + piece for piece in range(self.workers)]
+...
+return collect(Policy(net, seed), Table(opponents, sizes, seed, stacks, session, profiled), hands)
+```
+
+A new collector asked the same question deals the very same hands (tested). Training runs started from now on use
+other dice than before; nothing measured earlier is changed by that.
+
+**The panel.** `panel(policy)` seats the learner alone among each of eight groups of saved opponents, tables of 2
+to 9, every stack 10 to 300 big blinds, 100,000 hands a group. `grade(result)` is the worst group: the model's
+score. `python -m holdem.rl.train panel v1 v2 ...` prints a line per model (five minutes each).
+
+| group        | who                                                      | at training tables |
+| ------------ | -------------------------------------------------------- | ------------------ |
+| Pro AIs      | `pro`                                                    | yes                |
+| Tight bots   | `t`                                                      | yes                |
+| Loose bots   | `l`                                                      | yes                |
+| Passive bots | `c`                                                      | yes                |
+| v1           | `rl:v1`                                                  | yes                |
+| Probe A      | `rl:probe-v1-a`                                          | yes                |
+| Probe B \*   | `rl:probe-v1-b`                                          | never              |
+| Unseen \*    | `clone:pluribus`, `rl:v1-vs-v1`                          | never              |
+
+The last two are held out (`HELD_OUT`; `pool()` leaves them out, and `Seats` learned the kind `clone:<who>`):
+a model can learn the first six by heart, and these show whether what it learned carries over.
+
+| model  | Pro AIs | Tight | Loose | Passive | v1  | Probe A | Probe B \* | Unseen \* | score | worst group |
+| ------ | ------- | ----- | ----- | ------- | --- | ------- | ---------- | --------- | ----- | ----------- |
+| Pro AI | −4      | +8    | +11   | +50     | −11 | −14     | −17        | −23       | −23   | Unseen      |
+| v1     | +12     | +64   | +94   | +302    | −2  | −80     | −83        | −27       | −83   | Probe B     |
+| small1 | +14     | +65   | +104  | +318    | −7  | −51     | −52        | −27       | −52   | Probe B     |
+| big1   | +17     | +69   | +95   | +300    | +8  | −59     | −60        | −20       | −60   | Probe B     |
+| v2     | +12     | +21   | +105  | +219    | −19 | +219    | +240       | +15       | −19   | v1          |
+| v5     | +47     | −21   | +11   | +272    | −10 | +651    | +797       | +187      | −21   | Tight bots  |
+| v8     | +38     | +17   | +89   | +239    | +13 | +324    | +397       | +86       | +13   | v1          |
+
+(±2 to ±12. v1 was measured twice: the two lines are identical.)
+
+- **It repeats.** Same model, same eight numbers.
+- **It changes the verdict on step 15.** There v8 looked level with v1 or a little below, judged by the four bot
+  tables at 100 big blinds. Here v1 is last (anyone who overbets takes 80 from it) and v8 is the only model that
+  wins from every group: it gave up points against the tight and passive bots (+17 and +239 where v1 has +64 and
+  +302) and gained against the Pro AI (+38 from +12), against v1 itself, and against everything it had not seen.
+  Three rounds of seats by need took the score from −83 to +13.
+- **The held-out groups agree with the seen ones.** Probe B follows Probe A for every model, and the unseen
+  styles rank the models as the rest does, so the gains are not the six training groups learned by heart.
+- **The worst group is a hard judge.** v5, which step 14 showed to be lopsided (+797 from one probe, −21 from
+  tight bots), still scores above v1, because v1's hole is deeper than any of v5's. The line of eight numbers
+  has to be read with the score.
+- The network-size answer of step 16 stands: small1 −52, big1 −60.
+
+What it does not measure: holes nobody has found yet (a fresh probe, kept for milestones), the luck of a single
+training run, and play against people.
+
+## Step 20: a first long run, measured as it goes (`long`, `curve`)
+
+Question: does the score go up when the same method simply runs longer? Nothing about the method changes:
+a round is step 15's round (1.2 million hands at the pool, seats by need, stacks 10 to 300, then a probe of the
+new version joins the pool). What is new is the bookkeeping.
+
+```python
+def long(start, count):
+    for name in lineage(start): measure(name)      # the versions it came from are the curve's first points
+    for _ in range(count):
+        start = round_(start)["name"]              # train, save the next version, probe it
+        measure(start)                             # the panel, written to data/models/rl/curve.json at once
+```
+
+`measure(name)` runs the panel once per model and keeps the point (training hands behind the model with its
+ancestors', the eight groups, the score); `python -m holdem.rl.train long v8 4` runs it and
+`python -m holdem.rl.train curve` prints the points, also while a run is going.
+
+Four rounds from v8 (a trial of the procedure before a longer run). Columns as in step 19; * = never at a
+training table.
+
+| model | hands | Pro AIs | Tight | Loose | Passive | v1 | Probe A | Probe B * | Unseen * | score |
+|---|---|---|---|---|---|---|---|---|---|---|
+| v1 | 1.2M | +12 | +64 | +94 | +302 | -2 | -80 | -83 | -27 | **-83** |
+| v6 | 2.4M | +15 | +14 | +98 | +214 | -6 | +229 | +248 | +29 | **-6** |
+| v7 | 3.6M | +22 | +14 | +113 | +220 | +5 | +308 | +345 | +63 | **+5** |
+| v8 | 4.8M | +38 | +17 | +90 | +239 | +13 | +324 | +397 | +86 | **+13** |
+| v9 | 6.0M | +36 | +24 | +102 | +253 | +21 | +293 | +335 | +72 | **+21** |
+| v10 | 7.2M | +39 | +23 | +103 | +259 | +18 | +247 | +297 | +65 | **+18** |
+| v11 | 8.4M | +38 | +25 | +104 | +264 | +33 | +232 | +264 | +72 | **+25** |
+| v12 | 9.6M | +48 | +13 | +105 | +260 | +29 | +242 | +272 | +90 | **+13** |
+
+```text
+ score
+  +25 |                         v11
+  +21 |               v9
+  +18 |                    v10
+  +13 |          v8                  v12
+   +5 |     v7
+   -6 | v6
+      +------------------------------------ training hands
+       2.4M  3.6M  4.8M  6.0M  7.2M  8.4M  9.6M
+```
+
+What it shows:
+
+- The procedure works: each point is on disk as soon as it is measured, and the whole run needed no attention.
+- Up to v11 the score climbs (-6, +5, +13, +21, +18, +25); v12 falls back to +13. The fall is one group, the
+  tight bots (+25 to +13, each ±5), while v12 is the best so far against the Pro AIs (+48) and the unseen
+  players (+90). With the worst group deciding, one group's wobble is the score's wobble: about ±10 from round
+  to round, so four rounds cannot tell a rise from a plateau.
+- The limiting group changed. For six versions it was v1; against v1 the line went from -6 to about +30, and
+  from v11 on the tight bots are the worst group. Seats by need did what it is for.
+- The held-out groups move with the seen ones (Probe B follows Probe A, Unseen rises with the Pro AIs), so the
+  gain is not memorized sparring partners.
+- The takings from the probes fall (Probe A +324 to +242) as their seats go to others; they stay far above
+  everything else.
+- A round took 23 minutes, not the 15 planned: the pool is longer, so training and the probe are slower.
+
+Not answered yet: whether the score keeps rising over a run several times this long, and whether the tight
+bots' number is a limit of the method (it was +64 for v1) or noise.
+
 ## Not done yet
 
 A sharper score per opponent, sounder probes, and a stronger probe as a ruler (the blank one gives up
